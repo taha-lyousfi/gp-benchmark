@@ -1,0 +1,8 @@
+services:
+  jupyter:
+    build: .
+    platform: linux/amd64
+    ports:
+      - "127.0.0.1:8888:8888"   # accessible seulement depuis ton Mac
+    volumes:
+      - .:/work                 # le dossier du projet, vu depuis le conteneur
