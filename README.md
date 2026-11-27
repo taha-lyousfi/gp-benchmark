@@ -15,8 +15,6 @@ Le CSV (~39 Mo) est téléchargé automatiquement dans `data/` au premier lancem
 | Fichier | Rôle |
 |---|---|
 | `01_higp_precipitation.ipynb` | le notebook : exploration, prétraitement, GP exact contre HiGP, passage à l'échelle en $\mathcal H^2$, bilan chiffré à la fin |
-| `compare_h2_dense.py` | script autonome qui compare $\mathcal H^2$ et dense à $n$ fixé (entraînement et prédiction) |
-| `cmp50000.json`, `cmp100000.json` | sorties de ce script à 50 000 et 100 000 points |
 | `Dockerfile`, `docker-compose.yml`, `requirements.txt` | l'environnement |
 
 ## Installation
