@@ -1,4 +1,4 @@
-# Benchmark GP avec matrices hiérarchiques : HiGP sur *Precipitation*
+# Benchmark GP avec matrices hiérarchiques : HiGP sur *Precipitation*, *Natural sound* et *Chicago assault*
 
 Ce dépôt teste [HiGP](https://github.com/huanghua1994/HiGP), une bibliothèque de processus gaussiens qui s'appuie sur des matrices hiérarchiques $\mathcal H^2$ (via H2Pack), sur un vrai jeu de données spatio-temporel. L'idée est de voir ce que les $\mathcal H^2$ apportent par rapport à un GP exact ou dense, en temps de calcul et en qualité de prédiction.
 
@@ -16,6 +16,31 @@ Le CSV (~39 Mo) est téléchargé automatiquement dans `data/` au premier lancem
 |---|---|
 | `01_higp_precipitation.ipynb` | le notebook : exploration, prétraitement, GP exact contre HiGP, passage à l'échelle en $\mathcal H^2$, bilan chiffré à la fin |
 | `Dockerfile`, `docker-compose.yml`, `requirements.txt` | l'environnement |
+
+## Les autres jeux de Dong et al. (2017)
+
+Pour chacun des quatre jeux de l'article, on s'est d'abord demandé si un GP, puis les matrices $\mathcal H^2$ de HiGP, avaient un sens :
+
+| Jeu | $n$ | $d$ | Décision |
+|---|---|---|---|
+| Precipitation 2010 | 528 474 / 100 000 | 3 | `01_higp_precipitation.ipynb` |
+| Natural sound | 59 309 / 691 | 1 | `02_higp_son.ipynb`, rapport `rapports/son/` |
+| Hickory (Cox log-gaussien) | 3 600 cellules | 2 | **écarté** : $n < 20\,000$, HiGP ne passe jamais en $\mathcal H^2$ ; et il faudrait une vraisemblance de Poisson, absente de HiGP |
+| Chicago assault | 126 236 / 31 408 | 3 | `03_higp_chicago.ipynb`, rapport `rapports/chicago/` (comptages approchés par la transformation d'Anscombe) |
+
+Les notebooks sont exécutés, sorties incluses. Les rapports LaTeX (en français) reprennent tous les résultats, les bilans de chaque partie, les hyperparamètres et la comparaison GP exact / HiGP.
+
+**Natural sound** ($d = 1$). En 1D, un GP Matérn est exactement un filtre de Kalman : `kalman_matern.py` donne le GP **exact** sur les 59 309 points en une fraction de seconde, ce qui sert de vérité pour juger HiGP à pleine taille.
+- Le GP exact (Matérn 5/2) reconstruit les trous avec une SMAE de 0,234 (interpolation linéaire : 0,373 ; Dong et al. : 0,20–0,23).
+- Les $\mathcal H^2$ sont ≈ 50 fois plus rapides que le dense (20,7 s par évaluation à 59 309 points), mais le filtre de Kalman est encore 75 fois plus rapide, et exact.
+- **HiGP échoue avec ses réglages par défaut** sur ce signal très peu bruité : l'estimation de $\log|\hat K|$ par quadrature de Lanczos (`niter = 10`) est biaisée quand la matrice est mal conditionnée, l'optimiseur part vers un bruit 30 fois trop petit, et la prédiction (CG à 50 itérations) ne converge plus. Avec `niter = 50` et 500 itérations de CG, c'est correct près de l'optimum, pas loin de lui. Avec le noyau RBF, HiGP trouve des hyperparamètres sensés (SMAE 0,216).
+
+**Chicago assault** ($d = 3$). Agressions par cellule (17 × 26) et par semaine, 2004–2013, prévision des 2 dernières années.
+- HiGP reproduit le GP exact sur 3 000 points ($2\times10^{-6}$), même avec ses réglages par défaut (bruit ≈ 40 % : matrice bien conditionnée).
+- Les $\mathcal H^2$ coûtent 114 s par évaluation sur 113 613 points, contre ≈ 2 700 s estimées en dense ; la prédiction tient en 7,9 Go.
+- Le GP apprend surtout une carte spatiale lissée, persistante dans le temps ; il bat une référence additive forte (cellule + tendance + saisons) d'environ 5 % en RMSE de prévision.
+
+`numba` a été ajouté à `requirements.txt` pour le filtre de Kalman (reconstruire l'image Docker).
 
 ## Installation
 
