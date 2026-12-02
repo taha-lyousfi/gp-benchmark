@@ -1,0 +1,1153 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{fvextra}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\sisetup{output-decimal-marker={,},group-separator={\,},group-minimum-digits=4}
+\DeclareUnicodeCharacter{00B2}{\textsuperscript{2}}
+\DeclareUnicodeCharacter{00D7}{\texttimes}
+\DeclareUnicodeCharacter{03B8}{\ensuremath{\theta}}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}
+\fvset{fontsize=\footnotesize,breaklines=true,breakanywhere=true}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newtcolorbox{resultat}[1][]{colback=green!5,colframe=green!40!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{attention}[1][]{colback=orange!6,colframe=orange!70!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{intuition}[1][]{colback=blue!4,colframe=blue!45!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{critique}[1][]{colback=red!3,colframe=red!55!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{codebox}{colback=gray!6,colframe=gray!50,boxrule=0.4pt,left=2pt,right=2pt,top=1pt,bottom=1pt,breakable,title={Code du notebook},fonttitle=\footnotesize\bfseries,coltitle=black,colbacktitle=gray!20}
+\newtcolorbox{sortie}{colback=white,colframe=gray!40,boxrule=0.3pt,left=2pt,right=2pt,top=1pt,bottom=1pt,breakable,title={Sortie obtenue},fonttitle=\footnotesize\bfseries,coltitle=black,colbacktitle=gray!10}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\x}{\bm{x}}
+\newcommand{\y}{\bm{y}}
+\newcommand{\X}{\bm{X}}
+\newcommand{\I}{\bm{I}}
+\newcommand{\Kh}{\widehat{\bm{K}}}
+\newcommand{\Oc}{\mathcal{O}}
+\newcommand{\Hd}{\mathcal{H}^2}
+\setlength{\parskip}{3pt}
+
+\graphicspath{{figures/}}
+\title{\textbf{Guide approfondi : le jeu \emph{Chicago assault}}\\[0.3em]
+\large Ce que fait chaque étape du notebook, pourquoi, ce qu'on en tire, et tout ce qu'on peut lui reprocher}
+\author{Projet \og benchmark h-matrices \fg{} -- compagnon du notebook \texttt{03\_higp\_chicago.ipynb}}
+\date{2 décembre 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce guide sert à \emph{maîtriser} le jeu \emph{Chicago assault} et le notebook qui l'étudie ; le rapport de résultats (\texttt{rapport\_higp\_chicago.pdf}) donne les chiffres, ce guide les explique.
+La partie I décrit les données et la tâche. La partie II explique les outils pour ce jeu : pourquoi des comptages posent problème à un GP gaussien, la transformation d'Anscombe,
+la fonction moyenne, l'échelle du temps $C$, et ce que HiGP fait en dimension 3. La partie III reprend le notebook \textbf{cellule par cellule} : code exact, sortie, explication de chaque choix
+et des alternatives. La partie IV rassemble les critiques (données, modèle, protocole, HiGP, mes choix). La partie V propose des questions avec réponses.
+Il n'y a pas de filtre de Kalman ici : il ne marche qu'en dimension 1 (voir le guide \emph{Natural sound}).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\part{Comprendre le jeu}
+
+\section{Les données}
+Le fichier \texttt{chicago\_assault.mat} contient une seule matrice \texttt{crime} de \num{233470} lignes et 3 colonnes. Chaque ligne est \textbf{une agression déclarée à la police de Chicago}
+entre début 2004 et fin 2013 :
+\begin{itemize}[itemsep=1pt]
+\item \texttt{x}, \texttt{y} : la position, en miles, dans un repère propre aux auteurs (pas en longitude/latitude) ;
+\item \texttt{jour} : le jour de l'incident, compté depuis le 1\textsuperscript{er} janvier 2004.
+\end{itemize}
+Ce sont des \textbf{événements ponctuels}, pas une mesure sur une grille. Pour en faire une régression, il faut les \textbf{compter} : combien d'agressions dans telle case de la ville, telle semaine.
+C'est le prétraitement des auteurs (script MATLAB \texttt{demo\_crime.m}), que le notebook refait à l'identique.
+
+\section{La tâche}
+Après le comptage, on a une table de $302\text{ cellules}\times522\text{ semaines}$ :
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Entraînement} : les 418 premières semaines (2004--2011), soit \num{126236} cellules-semaines.
+\item \textbf{Test} : les 104 dernières semaines (2012--2013), soit \num{31408} cellules-semaines. C'est une \textbf{prévision} jusqu'à deux ans à l'avance.
+\end{itemize}
+Les auteurs (Dong et al.\ 2017, section 5.4) comparaient leurs estimateurs du $\log$-déterminant sur ce problème, avec une vraisemblance binomiale négative (vrai modèle de comptage)
+et un noyau produit \og RBF en espace $\times$ \emph{spectral mixture} à 20 composantes en temps \fg{}.
+
+\section{Ce que ce jeu ajoute aux deux autres}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l Y Y Y@{}}
+\toprule
+ & \emph{Precipitation} & \emph{Natural sound} & \emph{Chicago assault} \\
+\midrule
+dimension & 3 (lon, lat, temps) & 1 (temps) & 3 (x, y, temps) \\
+$n$ & \num{528474} & \num{59309} & \num{126236} \\
+cible & hauteur de pluie (continue) & amplitude (continue) & \textbf{comptage entier} \\
+bruit / variance & $\approx40\,\%$ & 0,5 à 4\,\% & $\approx40\,\%$ \\
+tâche & interpolation & combler des trous & \textbf{prévision} (et interpolation) \\
+HiGP juste ? & oui & non par défaut & oui \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Deux nouveautés : la cible n'est pas gaussienne, et on prévoit le futur. Les deux mettent à l'épreuve le \emph{modèle}, pas la machinerie de calcul. Et c'est ce que montre le notebook :
+ici, HiGP calcule juste, et la question devient \og le GP gaussien est-il le bon modèle ? \fg{}.
+
+%=====================================================================
+\part{Les outils, expliqués pour ce jeu}
+
+\section{Pourquoi des comptages gênent un GP gaussien}
+\subsection{Le bon modèle, que HiGP n'a pas}
+Pour des comptages, le modèle naturel est le \textbf{processus de Cox log-gaussien} (LGCP) : chaque cellule-semaine a un taux inconnu $\lambda(\x)=e^{g(\x)}$, où $g$ est un GP, et le nombre
+d'agressions observé suit une loi de Poisson de paramètre $\lambda$ (ou binomiale négative, si la variance dépasse la moyenne). Le GP décrit le \emph{taux}, la loi de Poisson le hasard du comptage.
+L'inférence demande une approximation (Laplace chez Dong et al.), car la vraisemblance n'est plus gaussienne. \textbf{HiGP n'a que la vraisemblance gaussienne} : il ne sait pas faire ce modèle.
+
+\subsection{Le contournement : la transformation d'Anscombe}
+Pour une loi de Poisson, la variance égale la moyenne : les cellules où il se passe beaucoup de choses sont aussi les plus \og bruitées \fg{}. Un GP gaussien suppose au contraire un bruit de
+même variance partout. La transformation d'Anscombe
+\[ z = 2\sqrt{n+3/8} \]
+rend la variance \textbf{à peu près constante} (proche de 1) quelle que soit la moyenne, dès que la moyenne dépasse 1 ou 2. On fait le GP sur $z$, puis on revient aux comptages par
+$\hat n = z^2/4-1/8$ (l'inverse algébrique, tronqué à 0).
+
+\begin{attention}[Les limites de ce contournement]
+\begin{itemize}[itemsep=1pt]
+\item Pour des moyennes inférieures à 1 (ici, 42\,\% des cellules-semaines valent 0), la variance de $z$ n'est plus constante, et la loi de $z$ est très loin d'une gaussienne : quelques valeurs discrètes.
+\item L'inverse algébrique est \textbf{biaisé} : si $z$ est incertain, $\mathbb E[z^2]=\mu_z^2+\sigma_z^2$, donc la bonne inverse en moyenne serait $(\mu_z^2+\sigma_z^2)/4-1/8$. En ignorant $\sigma_z^2$,
+  on sous-estime systématiquement le nombre moyen d'agressions (section~\ref{sec:critmodele}).
+\item La NLPD est calculée sur l'échelle transformée : elle ne dit pas si le GP donne une bonne loi des comptages.
+\end{itemize}
+\end{attention}
+
+\section{La moyenne, et pourquoi elle compte pour prévoir}
+Un GP stationnaire de moyenne nulle, interrogé loin de ses données, \textbf{retombe sur sa moyenne}. Pour une prévision à 2 ans, si la longueur de corrélation en temps est courte,
+le GP ne prévoit rien d'autre que sa fonction moyenne. Le notebook utilise donc une moyenne explicite, ajustée par moindres carrés avant le GP :
+\[ m(t) = \beta_0 + \beta_1\,\tfrac{t}{52} + \beta_2\sin\tfrac{2\pi t}{P} + \beta_3\cos\tfrac{2\pi t}{P} + \beta_4\sin\tfrac{4\pi t}{P} + \beta_5\cos\tfrac{4\pi t}{P},\qquad P=52{,}18\text{ semaines}, \]
+soit une constante, une tendance linéaire (par an) et deux harmoniques annuelles (le pic de l'été et sa forme). Le GP modélise le résidu $r=(z-m)/\sigma_r$, réduit à variance 1.
+\textbf{Ce que la moyenne ne contient pas} : l'effet de chaque cellule. C'est au GP de l'apprendre, par la corrélation spatiale et temporelle.
+
+\section{Trois coordonnées, une seule longueur de corrélation : l'échelle $C$}
+Les noyaux de HiGP sont \textbf{isotropes} : $\kappa$ dépend de la distance euclidienne $\|\x-\x'\|$ entre deux points, avec \emph{une seule} longueur $\ell$ pour toutes les coordonnées.
+Or $x,y$ sont en miles et le temps en semaines : une \og distance \fg{} qui mélange les deux n'a de sens qu'avec un facteur de conversion. On multiplie la semaine par $C$ :
+\[ \x = (x,\;y,\;C\cdot t), \qquad \ell_{\text{temps}} = \ell/C. \]
+Avec $\ell=1{,}3$ mile et $C=0{,}0005$, la longueur de corrélation en temps vaut $1{,}3/0{,}0005\approx2650$ semaines (51 ans). HiGP ne peut pas apprendre $C$ (pas de noyau ARD, c'est-à-dire
+une longueur par coordonnée) : on le choisit sur une grille, par validation (section~\ref{sec:grille}).
+\begin{intuition}[Que veut dire un $\ell_{\text{temps}}$ de 51 ans ?]
+Les données couvrent 10 ans. Une corrélation qui dure 51 ans veut dire : \og dans une cellule donnée, l'écart à la moyenne de la ville est presque le même toutes les semaines \fg{}. Le GP a appris
+\textbf{un niveau propre à chaque cellule}, lissé dans l'espace, et quasi constant dans le temps. C'est exactement ce que montrait la corrélation temporelle mesurée (0,60 à 1 semaine, 0,61 à 6 ans).
+Le GP ne modélise donc presque pas de dynamique : il fait de la \emph{cartographie lissée}.
+\end{intuition}
+
+\section{Ce que fait HiGP ici, et pourquoi tout se passe bien}
+La machinerie (gradient conjugué préconditionné, quadrature de Lanczos, AFN) est expliquée dans le guide \emph{Natural sound}. Ce qui change :
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Le bruit est grand} ($s\approx0{,}39$ sur une variance totale de 1). La plus petite valeur propre de $\Kh$ vaut au moins $0{,}39$ ; le conditionnement reste modéré. Le gradient conjugué
+  converge vite, et 10 pas de Lanczos suffisent : erreur sur la perte inférieure à $10^{-3}$ par point (section~\ref{sec:diag5}).
+\item \textbf{$d=3$ et $n\ge\num{20000}$} : HiGP passe en $\Hd$. En dimension 3, la compression des blocs lointains est moins efficace qu'en 1D (un bloc lointain a un rang plus élevé), mais le coût reste
+  à peu près linéaire (section~\ref{sec:cout}).
+\item \textbf{Pas de concurrent exact} : un GP exact sur \num{126236} points demanderait une matrice de \SI{127}{Go}. Il n'existe pas d'astuce type Kalman en 3D. On vérifie la justesse de HiGP
+  contre le GP exact sur \num{3000} points, puis on fait confiance aux $\Hd$, comme pour \emph{Precipitation}. C'est justifié ici car le conditionnement ne dépend pas de $n$ de façon critique quand $s$ est grand.
+\end{itemize}
+
+%=====================================================================
+\part{Le notebook, cellule par cellule}
+
+Chaque encadré gris reproduit une cellule de code du notebook, suivie de sa sortie (messages techniques de HiGP retirés). Le texte explique ce que fait la cellule, pourquoi, et les alternatives.
+
+\section{Section 0 : la critique préalable}
+Le notebook commence par une cellule de texte qui répond aux deux questions de départ. \textbf{GP ou pas ?} Oui, parce que le taux varie lentement dans l'espace et le temps, mais
+\emph{pas le GP de HiGP tel quel} : comptages (vraisemblance gaussienne inadaptée) et prévision (un GP stationnaire retombe sur sa moyenne). \textbf{$\Hd$ ou pas ?} Oui : $d=3$, $n=\num{126236}$,
+GP exact impossible (\SI{127}{Go}), pas d'astuce exacte en 3D. Une méthode de Kronecker sur la grille complète cellule $\times$ semaine (ce que font les auteurs) serait possible, mais les $\Hd$ n'exigent aucune grille.
+
+\section{Section 1 : l'environnement}
+\begin{codebox}
+\begin{Verbatim}
+import os, sys, platform, time, json, hashlib, urllib.request, resource
+from pathlib import Path
+import numpy as np
+import scipy, scipy.io
+from scipy import stats
+import pandas as pd
+import matplotlib
+import matplotlib.pyplot as plt
+import torch
+import torch.nn.functional as F
+import higp
+from importlib.metadata import version
+
+print(f"Python     {sys.version.split()[0]}")
+for pkg in ["numpy", "scipy", "pandas", "matplotlib", "torch", "higp"]:
+    print(f"{pkg:<10} {version(pkg)}")
+print("Système    :", platform.system(), platform.machine())
+n_cores = os.cpu_count()
+print("Cœurs vus  :", n_cores)
+print("Mémoire    : %.1f Go" % (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9))
+assert platform.system() == "Linux" and platform.machine() == "x86_64", "Lancer le notebook dans le conteneur Docker."
+
+SEED = 23
+rng = np.random.default_rng(SEED)
+torch.manual_seed(SEED)
+plt.rcParams.update({"figure.dpi": 110, "axes.grid": True, "grid.alpha": 0.3,
+                     "axes.spines.top": False, "axes.spines.right": False})
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Python     3.12.3
+numpy      2.5.5
+scipy      1.18.1
+pandas     3.1.2
+matplotlib 3.11.2
+torch      2.15.0
+higp       2025.11.3
+Système    : Linux x86_64
+Cœurs vus  : 4
+Mémoire    : 16.9 Go
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Imports, versions, vérification Linux x86\_64 (seule plateforme de HiGP), cœurs, mémoire, graine 23. \texttt{resource} sert à mesurer la mémoire maximale en section 6.3.
+\textbf{Critique} : une seule graine. Les tirages aléatoires (échantillon de \num{3000}, ensemble d'interpolation, sous-échantillon de \num{20000}, vecteurs sondes de HiGP) en dépendent tous.
+
+\section{Section 2 : les données et le prétraitement des auteurs}
+\begin{codebox}
+\begin{Verbatim}
+DATA_DIR = Path("data"); DATA_DIR.mkdir(exist_ok=True)
+COMMIT = "6978138720fa9a681b7768e4d0915800ca382295"
+URL = f"https://raw.githubusercontent.com/kd383/GPML_SLD/{COMMIT}/demo/crime/chicago_assault.mat"
+MAT_PATH = DATA_DIR / "chicago_assault.mat"
+SHA256_ATTENDU = "543b25c304e8e795a12e91c5beb37908a12c60ad5642c07f1e5d05ce77bca981"
+if not MAT_PATH.exists():
+    print("Téléchargement (~1,9 Mo)...")
+    urllib.request.urlretrieve(URL, MAT_PATH)
+sha = hashlib.sha256(MAT_PATH.read_bytes()).hexdigest()
+print(f"SHA-256 conforme : {sha == SHA256_ATTENDU}"); assert sha == SHA256_ATTENDU
+
+crime = scipy.io.loadmat(MAT_PATH)["crime"]
+print("Taille :", crime.shape)
+print(pd.DataFrame(crime, columns=["x", "y", "jour"]).describe().round(2))
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+SHA-256 conforme : True
+Taille : (233470, 3)
+               x          y       jour
+count  233470.00  233470.00  233470.00
+mean       13.82      12.66    1667.05
+std         3.10       6.00    1036.18
+min         0.34       0.00       0.00
+25%        11.56       7.92     774.00
+50%        14.02      11.68    1593.00
+75%        16.04      17.41    2521.00
+max        21.30      26.06    3646.00
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Télécharge le fichier à un \emph{commit} figé du dépôt des auteurs, vérifie l'empreinte SHA-256, charge la matrice et affiche un résumé (\texttt{describe}).
+\textbf{Lecture.} $x$ de 0,3 à 21,3 miles, $y$ de $\approx0$ à 26 : l'étendue de Chicago. Les jours vont de 0 à $\approx3650$ : dix ans.
+
+\begin{codebox}
+\begin{Verbatim}
+c = crime[crime[:, 0] > 4.5]
+print(f"Après exclusion d'O'Hare : {len(c):,} incidents".replace(",", " ")); assert len(c) == 233_088
+
+semaine = np.round(c[:, 2] / 7).astype(int)
+th = np.radians(10)
+xr = np.cos(th) * c[:, 0] + np.sin(th) * c[:, 1]
+yr = -np.sin(th) * c[:, 0] + np.cos(th) * c[:, 1]
+
+GX, GY = 17, 26
+bx = np.linspace(8.15, 22, GX + 1); by = np.linspace(-3.5, 24, GY + 1)
+ix = np.digitize(xr, bx) - 1; iy = np.digitize(yr, by) - 1
+dans = (ix >= 0) & (ix < GX) & (iy >= 0) & (iy < GY)
+print(f"Incidents hors grille : {(~dans).sum()}")
+NS = semaine.max() + 1
+comptes = np.zeros((GX, GY, NS)); np.add.at(comptes, (ix[dans], iy[dans], semaine[dans]), 1)
+
+S_FIN_TRAIN = NS - 1 - 104          # dernière semaine d'entraînement (417)
+habitee = comptes[:, :, :S_FIN_TRAIN + 1].mean(axis=2) > 0
+cx, cy = np.where(habitee)
+NC = len(cx)
+n_tr, n_te = NC * (S_FIN_TRAIN + 1), NC * (NS - S_FIN_TRAIN - 1)
+print(f"Cellules habitées : {NC} sur {GX * GY} ; entraînement {n_tr:,}, test {n_te:,}".replace(",", " "))
+assert (n_tr, n_te) == (126_236, 31_408)
+
+# Tableau long : une ligne par (cellule, semaine)
+xc, yc = (bx[:-1] + bx[1:]) / 2, (by[:-1] + by[1:]) / 2
+df = pd.DataFrame({"cellule": np.repeat(np.arange(NC), NS), "x": np.repeat(xc[cx], NS), "y": np.repeat(yc[cy], NS),
+                   "semaine": np.tile(np.arange(NS), NC), "n": comptes[cx, cy, :].ravel()})
+df["test"] = df["semaine"] > S_FIN_TRAIN
+df.head()
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Après exclusion d'O'Hare : 233 088 incidents
+Incidents hors grille : 31
+Cellules habitées : 302 sur 442 ; entraînement 126 236  test 31 408
+   cellule         x         y  semaine    n   test
+0        0  8.557353  7.605769        0  0.0  False
+1        0  8.557353  7.605769        1  1.0  False
+2        0  8.557353  7.605769        2  0.0  False
+3        0  8.557353  7.605769        3  0.0  False
+4        0  8.557353  7.605769        4  0.0  False
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait, étape par étape} (chaque étape reproduit \texttt{demo\_crime.m}) :
+\begin{enumerate}[itemsep=2pt]
+\item \textbf{Exclure O'Hare} (\texttt{x > 4.5}) : l'aéroport est une enclave à l'ouest, reliée à la ville par une bande étroite ; ses incidents sont rares et loin de tout. \num{382} lignes retirées.
+\item \textbf{Semaine} = \texttt{round(jour/7)}. \textbf{Remarque} : l'arrondi (et non la partie entière) décale d'une demi-semaine et crée une semaine 0 et une dernière semaine incomplètes (3 ou 4 jours). Effet faible, mais réel sur les deux semaines extrêmes.
+\item \textbf{Rotation de $-10^\circ$}. Chicago est légèrement inclinée par rapport aux axes du repère ; la tourner aligne la ville sur la grille et réduit le nombre de cases vides.
+  \textbf{Piège rencontré} : MATLAB (\texttt{affine2d}) multiplie des vecteurs \emph{lignes} par la matrice ; transcrit naïvement en vecteurs colonnes, on tourne dans le mauvais sens, et 26\,\% des incidents tombaient hors de la grille. Avec le bon sens, 31 seulement.
+\item \textbf{Grille de $17\times26$} cases sur $[8{,}15;22]\times[-3{,}5;24]$ miles : des cases de $\approx0{,}81\times1{,}06$ mile. \texttt{np.digitize} donne l'indice de case ; \texttt{np.add.at} compte
+  (c'est l'équivalent vectorisé d'une boucle \texttt{comptes[i,j,s] += 1}, qui gère correctement les indices répétés, contrairement à \texttt{comptes[ix,iy,s] += 1}).
+\item \textbf{Cellules habitées} : celles qui ont eu au moins une agression pendant l'entraînement ; 302 sur 442. Les autres (lac, zones industrielles, hors ville) sont ignorées.
+\item \textbf{Table longue} : une ligne par cellule-semaine, avec le centre de la cellule, la semaine, le comptage \texttt{n} et un drapeau \texttt{test}. Toutes les cellules-semaines sont gardées,
+  y compris les zéros : un zéro est une information (\og pas d'agression cette semaine \fg{}).
+\end{enumerate}
+Les deux \texttt{assert} vérifient qu'on retrouve exactement les nombres des auteurs (\num{233088} incidents, \num{126236} et \num{31408} points) : c'est la preuve que le prétraitement est identique.
+
+\section{Section 3 : l'exploration}
+\subsection{Dans l'espace}
+\begin{codebox}
+\begin{Verbatim}
+moy_cell = df[~df.test].groupby("cellule")["n"].mean()
+carte = np.full((GY, GX), np.nan); carte[cy, cx] = moy_cell.values
+fig, ax = plt.subplots(figsize=(5, 7))
+im = ax.imshow(carte, origin="lower", extent=[bx[0], bx[-1], by[0], by[-1]], cmap="magma_r")
+fig.colorbar(im, ax=ax, label="agressions par semaine (moyenne 2004-2011)")
+ax.set_xlabel("x (miles, après rotation)"); ax.set_ylabel("y (miles)"); ax.set_title("Taux moyen par cellule")
+plt.show()
+print(f"Taux moyen par cellule : de {moy_cell.min():.3f} à {moy_cell.max():.2f} par semaine ; "
+      f"médiane {moy_cell.median():.2f}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Taux moyen par cellule : de 0.002 à 6.91 par semaine ; médiane 1.10
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.38\linewidth]{carte_taux.png}
+\caption{Taux moyen d'agressions par cellule et par semaine (2004--2011).}
+\end{figure}
+\textbf{Lecture.} De 0,002 à 6,9 agressions par semaine selon la cellule (rapport $\approx3000$), médiane 1,1. Deux grandes zones chaudes (West Side et South Side), un nord calme.
+\textbf{Conséquence} : l'effet de la cellule est la plus grosse source de variation. Un modèle qui ne connaît pas le niveau de chaque cellule est très mauvais (référence \og moyenne globale \fg{}).
+
+\subsection{Dans le temps}
+\begin{codebox}
+\begin{Verbatim}
+tot = df.groupby("semaine")["n"].sum()
+fig, ax = plt.subplots(figsize=(13, 3.4))
+ax.plot(tot.index, tot.values, lw=0.8)
+ax.plot(tot.index, tot.rolling(52, center=True).mean(), lw=2, label="moyenne glissante sur 52 semaines")
+ax.axvline(S_FIN_TRAIN + 0.5, c="k", ls="--"); ax.text(S_FIN_TRAIN + 3, tot.max() * 0.95, "test →")
+ax.set_xlabel("semaine (0 = début 2004)"); ax.set_ylabel("agressions / semaine (toute la ville)"); ax.legend()
+plt.show()
+an = df.assign(annee=2004 + df.semaine // 52).query("annee <= 2013").groupby("annee")["n"].sum() / 52
+print("Moyenne hebdomadaire par année :", an.round(0).astype(int).to_dict())
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Moyenne hebdomadaire par année : {2004: 545, 2005: 516, 2006: 496, 2007: 502, 2008: 484, 2009: 428, 2010: 410,
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.95\linewidth]{serie_temps.png}
+\caption{Total hebdomadaire sur la ville, et moyenne glissante sur 52 semaines.}
+\end{figure}
+\textbf{Lecture.} Baisse de 38\,\% en dix ans (545 à 338 par semaine), et un cycle annuel marqué (plus d'agressions l'été). \textbf{Conséquence} : la moyenne doit contenir une tendance et une saison.
+\textbf{Attention} : la tendance n'est pas tout à fait linéaire (palier 2006--2008, chute en 2009). Une droite ajustée sur 2004--2011 prolongée en 2012--2013 est une hypothèse forte.
+
+\subsection{Les comptages}
+\begin{codebox}
+\begin{Verbatim}
+tr = df[~df.test]
+print(f"Comptages d'entraînement : moyenne {tr.n.mean():.2f}, {(tr.n == 0).mean():.0%} de zéros, maximum {tr.n.max():.0f}")
+print("Quantiles :", tr.n.quantile([0.5, 0.75, 0.9, 0.99]).to_dict())
+
+profil = tot / tot[:S_FIN_TRAIN + 1].mean()                      # facteur global de chaque semaine
+attendu = moy_cell.reindex(tr.cellule).values * profil.reindex(tr.semaine).values
+g = tr.assign(att=attendu, r2=(tr.n - attendu) ** 2).groupby("cellule")
+disp = g["r2"].mean() / g["att"].mean()
+fig, axes = plt.subplots(1, 2, figsize=(12, 3.6))
+axes[0].hist(tr.n, bins=np.arange(-0.5, 20.5, 1)); axes[0].set_yscale("log"); axes[0].set_title("Comptages par cellule-semaine")
+axes[1].scatter(moy_cell, disp, s=8); axes[1].axhline(1, c="k", ls="--")
+axes[1].set_xscale("log"); axes[1].set_xlabel("taux moyen de la cellule"); axes[1].set_ylabel("variance / moyenne")
+axes[1].set_title("Surdispersion par cellule (1 = Poisson)")
+plt.tight_layout(); plt.show()
+print(f"Rapport variance/moyenne : médiane {disp.median():.2f}, 10e-90e centiles {disp.quantile(0.1):.2f}-{disp.quantile(0.9):.2f}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Comptages d'entraînement : moyenne 1.56, 42% de zéros, maximum 18
+Quantiles : {0.5: 1.0, 0.75: 2.0, 0.9: 4.0, 0.99: 9.0}
+Rapport variance/moyenne : médiane 1.02, 10e-90e centiles 0.95-1.15
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.9\linewidth]{comptages_dispersion.png}
+\caption{Distribution des comptages, et rapport variance/moyenne par cellule.}
+\end{figure}
+\textbf{Ce que ça fait.} Pour mesurer la \textbf{surdispersion} (variance supérieure à la moyenne, ce qui distingue une binomiale négative d'une Poisson), il faut comparer chaque comptage à son
+\emph{attendu}, pas à la moyenne brute de la cellule : sinon, la tendance et la saison gonflent artificiellement la variance. L'attendu est \og taux de la cellule $\times$ facteur global de la semaine \fg{}.
+
+\textbf{Lecture.} Moyenne 1,56 ; \textbf{42\,\% de zéros} ; maximum 18. Rapport variance/moyenne médian 1,02 (0,95 à 1,15) : c'est presque exactement une Poisson. La binomiale négative des auteurs
+n'apporte donc pas grand-chose ; le problème principal est la petitesse des comptages, pas la surdispersion.
+
+\subsection{Les corrélations}
+\begin{codebox}
+\begin{Verbatim}
+df["z"] = 2 * np.sqrt(df["n"] + 3 / 8)
+Z = df.pivot(index="cellule", columns="semaine", values="z").values[:, :S_FIN_TRAIN + 1]
+R = Z - Z.mean(axis=0, keepdims=True)         # on retire la moyenne de chaque semaine
+
+pos = np.c_[xc[cx], yc[cy]]
+D = np.hypot(pos[:, None, 0] - pos[None, :, 0], pos[:, None, 1] - pos[None, :, 1])
+# Corrélation « poolée » : moyenne de r_i(t) r_j(t) sur toutes les semaines, divisée par la variance totale.
+# (np.corrcoef(R) centrerait chaque cellule et effacerait la carte des taux, qui est justement la structure spatiale.)
+Cc = (R @ R.T / R.shape[1]) / np.mean(R**2)
+bords = [0.5, 1.2, 2, 3, 4, 6, 8, 12, 20]
+corr_esp = [(0.5 * (a + b_), Cc[(D > a) & (D <= b_)].mean()) for a, b_ in zip(bords[:-1], bords[1:])]
+lags = [1, 2, 4, 8, 13, 26, 52, 104, 208, 312]
+corr_tps = [(k, np.corrcoef(R[:, :-k].ravel(), R[:, k:].ravel())[0, 1]) for k in lags]
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 3.6))
+axes[0].plot(*zip(*corr_esp), "o-"); axes[0].set_xlabel("distance (miles)"); axes[0].set_title("Corrélation en espace (même semaine)")
+axes[1].semilogx(*zip(*corr_tps), "o-"); axes[1].set_xlabel("décalage (semaines)"); axes[1].set_title("Corrélation en temps (même cellule)")
+plt.tight_layout(); plt.show()
+print("Espace :", [(round(d, 1), round(v, 3)) for d, v in corr_esp])
+print("Temps  :", [(k, round(v, 3)) for k, v in corr_tps])
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Espace : [(0.8, np.float64(0.419)), (1.6, np.float64(0.301)), (2.5, np.float64(0.221)), (3.5, np.float64(0.109
+Temps  : [(1, np.float64(0.617)), (2, np.float64(0.614)), (4, np.float64(0.613)), (8, np.float64(0.609)), (13,
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.9\linewidth]{correlations.png}
+\caption{Corrélation des résidus selon la distance (même semaine) et selon le décalage (même cellule).}
+\end{figure}
+\textbf{Ce que ça fait.}
+\begin{itemize}[itemsep=1pt]
+\item On passe à l'échelle d'Anscombe, et on retire la moyenne de chaque semaine (donc la tendance et la saison) : \texttt{R} contient les écarts de chaque cellule à la ville, semaine par semaine.
+\item \textbf{Corrélation spatiale \og poolée \fg{}} : $\frac{1}{T}\sum_t r_i(t)r_j(t)$ divisé par la variance totale. \textbf{Piège évité} : \texttt{np.corrcoef(R)} retire la moyenne \emph{de chaque cellule}
+  avant de corréler, donc efface la carte des taux, qui est justement la structure spatiale qu'on cherche. Avec \texttt{corrcoef}, on ne voyait presque aucune corrélation.
+\item On moyenne ensuite par classes de distance (bords en miles).
+\item \textbf{Corrélation temporelle} : entre $r(t)$ et $r(t+k)$, toutes cellules confondues, pour des décalages de 1 à 312 semaines.
+\end{itemize}
+\textbf{Lecture.} En espace : 0,42 entre cellules voisines (0,8 mile), 0,11 à 3,5 miles, $\approx0$ au-delà de 5 : une portée de 2 à 3 miles, la taille d'un quartier. En temps : 0,60 à 1 semaine
+et \textbf{toujours 0,61 à 6 ans} : la corrélation ne décroît pas. C'est la carte des taux, stable dans le temps, qui la produit. \textbf{Il n'y a presque pas de dynamique à court terme} au-delà de
+l'effet de la cellule. Conséquence prévue : le GP choisira un $\ell_{\text{temps}}$ très long.
+
+\begin{resultat}[Bilan de l'exploration]
+Les cellules ont des niveaux très différents et stables ; la ville suit une tendance et une saison communes ; les comptages sont presque poissonniens et petits ; la corrélation spatiale porte à 2--3 miles.
+Le GP utile ici est un \og lisseur spatial de niveaux de cellules \fg{}, posé sur une moyenne tendance + saison.
+\end{resultat}
+
+\section{Section 4 : le prétraitement}
+\begin{codebox}
+\begin{Verbatim}
+PERIODE = 52.18
+def plan(sem):
+    t = np.asarray(sem, float)
+    return np.c_[np.ones_like(t), t / 52, np.sin(2 * np.pi * t / PERIODE), np.cos(2 * np.pi * t / PERIODE),
+                 np.sin(4 * np.pi * t / PERIODE), np.cos(4 * np.pi * t / PERIODE)]
+
+rng_split = np.random.default_rng(SEED)
+i_train = np.where(~df.test)[0]
+valid = np.zeros(len(df), bool); valid[rng_split.choice(i_train, len(i_train) // 10, replace=False)] = True
+df["role"] = np.where(df.test, "prévision", np.where(valid, "interpolation", "ajustement"))
+print(df.role.value_counts())
+
+fit = df.role == "ajustement"
+BETA, *_ = np.linalg.lstsq(plan(df.semaine[fit]), df.z[fit], rcond=None)
+df["m"] = plan(df.semaine) @ BETA
+Z_ECT = (df.z - df.m)[fit].std()
+df["r"] = (df.z - df.m) / Z_ECT                 # cible du GP : résidu réduit
+print("Coefficients de la moyenne (const, pente/an, sin1, cos1, sin2, cos2) :", np.round(BETA, 3))
+print(f"Écart-type du résidu (échelle z) : {Z_ECT:.3f}")
+
+U_MI = 1.0
+def features(d, C):
+    return np.ascontiguousarray(np.vstack([d["x"].values, d["y"].values, d["semaine"].values * C]) / U_MI)
+
+def vers_comptes(z):
+    return np.maximum(z**2 / 4 - 1 / 8, 0)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+role
+ajustement       113613
+prévision         31408
+interpolation     12623
+Name: count, dtype: int64
+Coefficients de la moyenne (const, pente/an, sin1, cos1, sin2, cos2) : [ 2.633 -0.045  0.013 -0.173 -0.011 -0.
+Écart-type du résidu (échelle z) : 1.295
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Matrice de plan} \texttt{plan(t)} : les 6 colonnes de la fonction moyenne. La période vaut 52,18 semaines (365,25/7), pas 52, pour ne pas dériver d'une semaine tous les 6 ans.
+\item \textbf{Découpage} en trois rôles. On tire au hasard 10\,\% des cellules-semaines d'entraînement comme ensemble d'\textbf{interpolation} (validation) : \num{12623} points. Le reste,
+  \num{113613} points, est l'ensemble d'\textbf{ajustement}. Le test des auteurs (2012--2013) devient l'ensemble de \textbf{prévision}.
+\item \textbf{Moyenne} ajustée par moindres carrés (\texttt{lstsq}) sur l'ajustement seulement, pour ne pas tricher. Coefficients : constante 2,63 (soit $\approx1{,}6$ agression en moyenne), pente $-0{,}045$ par an, saison d'amplitude $\approx0{,}17$ (en $z$).
+\item \textbf{Cible} : $r=(z-m)/\sigma_r$, avec $\sigma_r=1{,}295$. Variance 1, ce qui rend l'initialisation de HiGP ($f^2$ et $s$ autour de 0,5) raisonnable.
+\item \texttt{features(d, C)} : la matrice $3\times n$ $(x,y,C\,t)$, contiguë en mémoire. \texttt{U\_MI}=1 : les miles sont déjà de la bonne taille pour l'initialisation $\ell\approx0{,}69$ de HiGP.
+\item \texttt{vers\_comptes} : l'inverse d'Anscombe, tronquée à 0.
+\end{itemize}
+\textbf{Alternatives.} (1) Mettre l'effet de cellule dans la moyenne (une constante par cellule) : le GP n'aurait plus qu'à modéliser les écarts. Mais c'est 302 paramètres de plus, sans lissage spatial.
+(2) Ajuster la moyenne et le GP ensemble (régression à noyau avec moyenne paramétrique, \og GP universel \fg{}) : plus propre, non disponible dans HiGP. (3) Prendre le logarithme $\log(n+1)$ au lieu d'Anscombe :
+moins bon pour stabiliser la variance des petits comptages.
+
+\subsection{Métriques et références}
+\begin{codebox}
+\begin{Verbatim}
+def rmse_comptes(n_pred, d):
+    return float(np.sqrt(np.mean((n_pred - d["n"].values) ** 2)))
+
+def nlpd(mu, sd, d):
+    r = d["r"].values
+    return float(np.mean(0.5 * np.log(2 * np.pi * sd**2) + 0.5 * (r - mu) ** 2 / sd**2))
+
+eff_cell = (df.z - df.m)[fit].groupby(df.cellule[fit]).mean()
+moy_n_cell = df.n[fit].groupby(df.cellule[fit]).mean()
+refs = {}
+for tache in ["interpolation", "prévision"]:
+    d = df[df.role == tache]
+    refs[("moyenne globale", tache)] = rmse_comptes(vers_comptes(d.m), d)
+    refs[("moyenne par cellule", tache)] = rmse_comptes(moy_n_cell.reindex(d.cellule).values, d)
+    refs[("cellule + tendance + saisons", tache)] = rmse_comptes(vers_comptes(d.m + eff_cell.reindex(d.cellule).values), d)
+refs = pd.Series(refs).unstack()
+print("RMSE (agressions par cellule-semaine), sur toutes les cellules-semaines de chaque tâche :")
+refs.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+RMSE (agressions par cellule-semaine), sur toutes les cellules-semaines de chaque tâche :
+                              interpolation  prévision
+cellule + tendance + saisons         1.3289     1.1740
+moyenne globale                      2.0218     1.6085
+moyenne par cellule                  1.3642     1.2794
+\end{Verbatim}
+\end{sortie}
+\textbf{Les métriques.} \textbf{RMSE en nombre d'agressions} (l'échelle qui compte pour un utilisateur) et \textbf{NLPD sur l'échelle du résidu $r$} (qui juge l'incertitude, mais sur l'échelle transformée).
+
+\textbf{Les références}, de la plus naïve à la plus forte :
+\begin{itemize}[itemsep=1pt]
+\item \emph{moyenne globale} : la fonction moyenne seule, sans effet de cellule ; RMSE 2,02 / 1,61. Très mauvais : la cellule compte énormément.
+\item \emph{moyenne par cellule} : le nombre moyen d'agressions de la cellule en 2004--2011 ; ce que font Dong et al.\ comme référence. RMSE 1,36 / 1,28.
+\item \emph{cellule + tendance + saisons} : la moyenne plus l'écart moyen de la cellule (en $z$) ; RMSE 1,33 / \textbf{1,17}. C'est la \textbf{vraie référence à battre} : le GP doit apporter quelque chose au-delà.
+\end{itemize}
+\textbf{Une borne utile à connaître.} Même en connaissant le vrai taux $\lambda$ de chaque cellule-semaine, une loi de Poisson laisse une erreur quadratique moyenne égale à $\lambda$. Avec $\approx1{,}2$
+agression par cellule-semaine en 2012--2013, la RMSE ne peut pas descendre beaucoup sous $\sqrt{1{,}2}\approx1{,}1$. La référence (1,17) est déjà proche de ce plancher : la marge de progrès est mince.
+
+\section{Section 5 : petit échantillon, GP exact contre HiGP}
+\begin{codebox}
+\begin{Verbatim}
+N5, M5 = 3000, 1000
+tr5 = df[fit].sample(N5, random_state=SEED)
+te_int = df[df.role == "interpolation"].sample(M5, random_state=SEED)
+te_prev = df[df.role == "prévision"].sample(M5, random_state=SEED)
+y5 = np.ascontiguousarray(tr5["r"].values)
+for nom, d in [("interpolation", te_int), ("prévision", te_prev)]:
+    print(f"Référence « cellule + tendance + saisons » sur l'échantillon {nom} : RMSE "
+          f"{rmse_comptes(vers_comptes(d.m + eff_cell.reindex(d.cellule).values), d):.4f}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Référence « cellule + tendance + saisons » sur l'échantillon interpolation : RMSE 1.2282
+Référence « cellule + tendance + saisons » sur l'échantillon prévision : RMSE 1.1249
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Tire \num{3000} points d'ajustement, et \num{1000} points d'interpolation et de prévision. \textbf{Limite à garder en tête} : \num{3000} points pour 302 cellules, c'est
+10 semaines par cellule. Le GP ne peut pas bien connaître le niveau de chaque cellule ; la référence, elle, est calculée sur toutes les données. La comparaison est \emph{défavorable au GP}.
+
+\subsection{GP exact et HiGP}
+\begin{codebox}
+\begin{Verbatim}
+NOYAUX_HIGP = {"rbf": higp.GaussianKernel, "matern32": higp.Matern32Kernel, "matern52": higp.Matern52Kernel}
+
+def noyau_torch(A, B, l, nom):
+    d2 = (A.T.pow(2).sum(1)[:, None] + B.T.pow(2).sum(1)[None, :] - 2 * A.T @ B).clamp_min(0)
+    if nom == "rbf":
+        return torch.exp(-d2 / (2 * l**2))
+    r = torch.sqrt(d2 + 1e-12) / l
+    if nom == "matern32":
+        return (1 + np.sqrt(3) * r) * torch.exp(-np.sqrt(3) * r)
+    return (1 + np.sqrt(5) * r + 5 / 3 * r**2) * torch.exp(-np.sqrt(5) * r)
+
+class GPExact:
+    def __init__(self, X, y, nom_noyau, theta0=(0.0, 0.0, 0.0)):
+        self.X = torch.tensor(X, dtype=torch.float64); self.y = torch.tensor(y, dtype=torch.float64)
+        self.nom = nom_noyau
+        self.theta = torch.tensor(theta0, dtype=torch.float64, requires_grad=True)
+    def hyper(self):
+        return F.softplus(self.theta)
+    def _chol(self):
+        l, f, s = self.hyper(); n = self.X.shape[1]
+        return torch.linalg.cholesky(f**2 * noyau_torch(self.X, self.X, l, self.nom) + s * torch.eye(n, dtype=torch.float64))
+    def perte(self):
+        L = self._chol(); alpha = torch.cholesky_solve(self.y[:, None], L)[:, 0]; n = self.y.shape[0]
+        return (0.5 * self.y @ alpha + torch.log(torch.diagonal(L)).sum() + 0.5 * n * np.log(2 * np.pi)) / n
+    @torch.no_grad()
+    def predire(self, Xt):
+        l, f, s = self.hyper(); L = self._chol(); Xt = torch.tensor(Xt, dtype=torch.float64)
+        Ks = f**2 * noyau_torch(self.X, Xt, l, self.nom)
+        mu = Ks.T @ torch.cholesky_solve(self.y[:, None], L)[:, 0]
+        var = f**2 + s - (Ks * torch.cholesky_solve(Ks, L)).sum(0)
+        return mu.numpy(), torch.sqrt(var.clamp_min(1e-12)).numpy()
+
+def entrainer_exact(X, y, nom, theta0=(0.0, 0.0, 0.0), its=50, lr=0.1):
+    gp = GPExact(X, y, nom, theta0); opt = torch.optim.Adam([gp.theta], lr=lr); pertes = []
+    for _ in range(its):
+        opt.zero_grad(); loss = gp.perte(); loss.backward(); opt.step(); pertes.append(loss.item())
+    return gp, pertes
+
+def entrainer_higp(X, y, nom, theta0, its, lr, **reglages):
+    pb = higp.gprproblem.setup(data=X, label=y, kernel_type=NOYAUX_HIGP[nom], seed=SEED, **reglages)
+    mod = higp.GPRModel(pb, l=theta0[0], f=theta0[1], s=theta0[2], dtype=torch.float64)
+    t0 = time.perf_counter()
+    pertes, _ = higp.gpr_torch_minimize(mod, torch.optim.Adam(mod.parameters(), lr=lr), maxits=its)
+    return mod.get_params(), np.asarray(pertes), time.perf_counter() - t0
+
+def lisible(theta, C):
+    l, f, s = np.log1p(np.exp(np.asarray(theta, float)))
+    return dict(l_miles=l * U_MI, l_semaines=l * U_MI / C, f2=f**2, bruit_s=s)
+
+def evaluer(mu, sd, d):
+    return dict(RMSE=rmse_comptes(vers_comptes((mu * Z_ECT) + d.m.values), d), NLPD=nlpd(mu, sd, d))
+
+C0, NOYAU5, ITS5, LR = 0.002, "matern32", 50, 0.1
+X5, Xi, Xp = features(tr5, C0), features(te_int, C0), features(te_prev, C0)
+
+t0 = time.perf_counter(); gp_ex, pertes_ex = entrainer_exact(X5, y5, NOYAU5, its=ITS5, lr=LR); t_ex = time.perf_counter() - t0
+theta_ex = gp_ex.theta.detach().numpy().copy()
+
+res5 = {"GP exact": dict(theta=theta_ex, temps=t_ex, pertes=np.array(pertes_ex))}
+for nom_regl, regl in [("HiGP défaut (niter=10)", {}), ("HiGP niter=50", dict(niter=50))]:
+    th, pertes, tt = entrainer_higp(X5, y5, NOYAU5, (0.0, 0.0, 0.0), ITS5, LR, **regl)
+    res5[nom_regl] = dict(theta=th, temps=tt, pertes=pertes[1:])
+
+lignes = {}
+for k, v in res5.items():
+    gp = GPExact(X5, y5, NOYAU5, tuple(v["theta"]))
+    with torch.no_grad():
+        pe = gp.perte().item()
+    if k == "GP exact":
+        mi, si = gp.predire(Xi); mp, sp_ = gp.predire(Xp)
+    else:
+        pi_ = higp.gpr_prediction(data_train=X5, label_train=y5, data_prediction=Xi, kernel_type=NOYAUX_HIGP[NOYAU5],
+                                  gp_params=v["theta"], niter=500, tol=1e-6)
+        pp = higp.gpr_prediction(data_train=X5, label_train=y5, data_prediction=Xp, kernel_type=NOYAUX_HIGP[NOYAU5],
+                                 gp_params=v["theta"], niter=500, tol=1e-6)
+        mi_e, si_e = gp.predire(Xi)
+        v["ecart_meme_theta"] = (np.abs(pi_.prediction_mean - mi_e).max(), np.abs(pi_.prediction_stddev - si_e).max())
+        mi, si, mp, sp_ = pi_.prediction_mean, pi_.prediction_stddev, pp.prediction_mean, pp.prediction_stddev
+    e_i, e_p = evaluer(mi, si, te_int), evaluer(mp, sp_, te_prev)
+    lignes[k] = dict(**lisible(v["theta"], C0), temps_s=v["temps"], perte_exacte=pe,
+                     RMSE_interp=e_i["RMSE"], NLPD_interp=e_i["NLPD"], RMSE_prev=e_p["RMSE"], NLPD_prev=e_p["NLPD"])
+comp5 = pd.DataFrame(lignes).T
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+for k, v in res5.items():
+    ax.plot(v["pertes"], label=k)
+ax.set_xlabel("itération d'Adam"); ax.set_ylabel("perte = NLL / n"); ax.legend(); ax.set_title(f"{N5} points, {NOYAU5}, C = {C0}")
+plt.show()
+for k, v in res5.items():
+    if "ecart_meme_theta" in v:
+        print(f"{k} : mêmes θ -> écart max des moyennes {v['ecart_meme_theta'][0]:.1e}, des écarts-types {v['ecart_meme_theta'][1]:.1e}")
+comp5.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+HiGP défaut (niter=10) : mêmes θ -> écart max des moyennes 2.1e-06, des écarts-types 9.9e-10
+HiGP niter=50 : mêmes θ -> écart max des moyennes 2.3e-06, des écarts-types 3.7e-10
+                        l_miles  l_semaines      f2  bruit_s  temps_s  \
+GP exact                 1.3108    655.3850  0.5574   0.3799  80.0630   
+HiGP défaut (niter=10)   1.2713    635.6567  0.5734   0.3734   6.6236   
+HiGP niter=50            1.2409    620.4315  0.5338   0.3795  16.1648   
+
+                        perte_exacte  RMSE_interp  NLPD_interp  RMSE_prev  \
+GP exact                      1.0603       1.2909       0.9837     1.1695   
+HiGP défaut (niter=10)        1.0606       1.2913       0.9843     1.1716   
+HiGP niter=50                 1.0604       1.2913       0.9842     1.1708   
+
+                        NLPD_prev  
+GP exact                   0.9708  
+HiGP défaut (niter=10)     0.9719  
+HiGP niter=50              0.9720  
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.55\linewidth]{pertes_exact_higp.png}
+\caption{Pertes pendant l'entraînement : exact, HiGP défaut, HiGP \texttt{niter}=50.}
+\end{figure}
+\textbf{Ce que ça fait.} Le même \texttt{GPExact} que pour le son (Cholesky en PyTorch, même paramétrisation softplus que HiGP), puis HiGP avec les réglages par défaut et avec \texttt{niter}=50,
+tous partant de $\theta=(0,0,0)$, 50 itérations d'Adam, pas 0,1. Noyau Matérn 3/2 et $C=0{,}002$ provisoires (choisis avant la grille de la section 5.3). Puis : perte \emph{exacte} au point
+trouvé par chacun, prédictions, et écart entre HiGP et l'exact \textbf{aux mêmes hyperparamètres}. \texttt{evaluer} repasse les prédictions sur l'échelle des comptages :
+$\mu\cdot\sigma_r+m$, puis inverse d'Anscombe.
+
+\textbf{Lecture.} Les trois trouvent le même point ($\ell\approx1{,}24$--$1{,}31$ mile, $f^2\approx0{,}56$, $s\approx0{,}38$). Perte exacte 1,0603 contre 1,0606. Aux mêmes $\theta$, écart de
+$2\times10^{-6}$ sur les moyennes : \textbf{HiGP est exact ici}, 5 à 12 fois plus rapide (6,6 à 16 s contre 80 s). Sur cet échantillon, le GP ne bat pas encore la référence (1,29 contre 1,23 en interpolation) : 10 semaines par cellule, c'est trop peu.
+
+\subsection{Le diagnostic du $\log$-déterminant}\label{sec:diag5}
+\begin{codebox}
+\begin{Verbatim}
+with torch.no_grad():
+    perte_vraie = gp_ex.perte().item() * N5
+diag = []
+for niter, nvec in [(10, 10), (20, 10), (50, 10), (50, 50)]:
+    vals = np.array([higp.gprproblem.setup(data=X5, label=y5, kernel_type=NOYAUX_HIGP[NOYAU5], seed=g,
+                                           niter=niter, nvec=nvec).grad(theta_ex)[0] for g in range(5)])
+    diag.append(dict(niter=niter, nvec=nvec, erreur_moyenne=(vals.mean() - perte_vraie) / N5, dispersion=vals.std() / N5))
+diag = pd.DataFrame(diag)
+print(f"NLL exacte / n = {perte_vraie / N5:.4f}")
+diag.round(5)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+NLL exacte / n = 1.0603
+   niter  nvec  erreur_moyenne  dispersion
+0     10    10        -0.00021     0.00000
+1     20    10         0.00064     0.00000
+2     50    10         0.00083     0.00003
+3     50    50         0.00013     0.00108
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} À l'optimum exact, la perte estimée par HiGP (5 graines) contre la vraie. \textbf{Lecture} : erreurs inférieures à $10^{-3}$ par point, même avec \texttt{niter}=10.
+\textbf{Pourquoi la différence avec le son} : le bruit vaut 40\,\% de la variance, le conditionnement est petit, 10 points de quadrature suffisent. C'est la même machinerie, sur une matrice facile.
+
+\subsection{Choisir le noyau et l'échelle du temps}\label{sec:grille}
+\begin{codebox}
+\begin{Verbatim}
+REGL = dict(niter=50)
+NOYAUX_TEST = ["rbf", "matern52", "matern32"]
+C_TEST = [0.0005, 0.002, 0.01, 0.05]
+grille = []
+for nom in NOYAUX_TEST:
+    for C in C_TEST:
+        Xa, Xb, Xc_ = features(tr5, C), features(te_int, C), features(te_prev, C)
+        th, _, tt = entrainer_higp(Xa, y5, nom, (0.0, 0.0, 0.0), ITS5, LR, **REGL)
+        if not np.isfinite(th).all():
+            grille.append(dict(noyau=nom, C=C, NLPD_interp=np.nan)); continue
+        pi_ = higp.gpr_prediction(data_train=Xa, label_train=y5, data_prediction=Xb, kernel_type=NOYAUX_HIGP[nom], gp_params=th, niter=500, tol=1e-6)
+        pp = higp.gpr_prediction(data_train=Xa, label_train=y5, data_prediction=Xc_, kernel_type=NOYAUX_HIGP[nom], gp_params=th, niter=500, tol=1e-6)
+        e_i, e_p = evaluer(pi_.prediction_mean, pi_.prediction_stddev, te_int), evaluer(pp.prediction_mean, pp.prediction_stddev, te_prev)
+        grille.append(dict(noyau=nom, C=C, NLPD_interp=e_i["NLPD"], RMSE_interp=e_i["RMSE"], NLPD_prev=e_p["NLPD"],
+                           RMSE_prev=e_p["RMSE"], **lisible(th, C), theta=th))
+grille = pd.DataFrame(grille)
+meilleur = grille.loc[grille["NLPD_interp"].idxmin()]
+NOYAU, C_CHOISI, THETA_INIT = meilleur["noyau"], float(meilleur["C"]), np.asarray(meilleur["theta"])
+(DATA_DIR / "chicago_params_section5.json").write_text(json.dumps({"noyau": NOYAU, "C": C_CHOISI, "theta": THETA_INIT.tolist()}))
+print(f"Retenu : noyau {NOYAU}, C = {C_CHOISI}")
+grille.drop(columns="theta").round(4).sort_values("NLPD_interp")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Retenu : noyau matern32, C = 0.0005
+       noyau       C  NLPD_interp  RMSE_interp  NLPD_prev  RMSE_prev  l_miles  \
+8   matern32  0.0005       0.9767       1.2835     0.9552     1.1540   1.3255   
+4   matern52  0.0005       0.9768       1.2822     0.9559     1.1538   1.1111   
+0        rbf  0.0005       0.9775       1.2805     0.9570     1.1555   0.7880   
+5   matern52  0.0020       0.9833       1.2903     0.9695     1.1698   1.0357   
+9   matern32  0.0020       0.9840       1.2912     0.9714     1.1703   1.2654   
+1        rbf  0.0020       0.9858       1.2905     0.9779     1.1767   0.7954   
+10  matern32  0.0100       1.0289       1.3513     1.0600     1.2467   1.8059   
+6   matern52  0.0100       1.0301       1.3519     1.0654     1.2557   1.3712   
+2        rbf  0.0100       1.0359       1.3578     1.0824     1.2764   1.0424   
+11  matern32  0.0500       1.1090       1.4585     1.1908     1.3983   2.1994   
+7   matern52  0.0500       1.1117       1.4619     1.1964     1.4027   2.1308   
+3        rbf  0.0500       1.1206       1.4750     1.2044     1.4148   2.0119   
+
+    l_semaines      f2  bruit_s  
+8    2651.0172  0.5806   0.3914  
+4    2222.1134  0.5903   0.3981  
+0    1576.0665  0.5441   0.3999  
+5     517.8676  0.4323   0.3797  
+9     632.7235  0.5404   0.3790  
+1     397.7086  0.4400   0.3915  
+10    180.5935  0.6537   0.3984  
+6     137.1226  0.5218   0.3992  
+2     104.2373  0.4735   0.4060  
+11     43.9870  0.4914   0.4427  
+7      42.6159  0.4859   0.4657  
+3      40.2374  0.4279   0.5203  
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Pour 3 noyaux $\times$ 4 valeurs de $C$ : entraînement HiGP (\texttt{niter}=50), puis NLPD et RMSE sur les \num{1000} points d'interpolation et de prévision. On retient
+le couple de \textbf{meilleure NLPD d'interpolation} (la validation ; la prévision est le test, on ne choisit pas dessus). Le choix est sauvegardé en JSON, pour pouvoir reprendre la section 6 sans tout refaire.
+
+\textbf{Pourquoi la NLPD de validation et pas la vraisemblance d'entraînement.} Changer $C$ change les entrées ; les vraisemblances restent comparables en principe, mais la validation
+répond directement à la question \og qu'est-ce qui prédit le mieux \fg{} et ne dépend pas de la qualité de l'estimation de $\log|\Kh|$.
+
+\textbf{Lecture.}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{$C$ compte beaucoup plus que le noyau.} De $C=0{,}05$ à $C=0{,}0005$, la NLPD passe de 1,11 à 0,977 ; à $C$ fixé, les trois noyaux diffèrent de moins de 0,001.
+\item \textbf{Plus $C$ est petit, mieux c'est} : c'est-à-dire plus la corrélation en temps est longue. Cohérent avec l'exploration (corrélation temporelle plate).
+\item Le meilleur est Matérn 3/2 avec $C=0{,}0005$ : $\ell=1{,}33$ mile, soit 2651 semaines en temps.
+\end{itemize}
+\textbf{Critique importante} : le meilleur $C$ est \textbf{au bord de la grille}. On ne sait pas si $C=0{,}0001$, ou $C=0$ (pas de temps du tout), ferait encore mieux. Si $C\to0$, le GP devient un
+GP purement spatial sur les niveaux de cellule : ce serait un test instructif. Et l'écart entre noyaux est négligeable : le choix de Matérn 3/2 est presque arbitraire.
+
+\begin{resultat}[Bilan de la section 5]
+HiGP reproduit le GP exact à $2\times10^{-6}$ près avec ses réglages par défaut, 5 à 12 fois plus vite. Le noyau importe peu ; l'échelle du temps importe beaucoup, et la meilleure correspond à une
+corrélation quasi permanente dans le temps.
+\end{resultat}
+
+\section{Section 6 : le passage à l'échelle en $\Hd$}
+\begin{codebox}
+\begin{Verbatim}
+if "THETA_INIT" not in globals():
+    p5 = json.loads((DATA_DIR / "chicago_params_section5.json").read_text())
+    NOYAU, C_CHOISI, THETA_INIT = p5["noyau"], p5["C"], np.array(p5["theta"])
+M6 = 300
+te6_int = df[df.role == "interpolation"].sample(M6, random_state=SEED + 1)
+te6_prev = df[df.role == "prévision"].sample(M6, random_state=SEED + 1)
+X6i, X6p = features(te6_int, C_CHOISI), features(te6_prev, C_CHOISI)
+print(f"Noyau {NOYAU}, C = {C_CHOISI}, θ initial {np.round(THETA_INIT, 3)} ; {n_cores} cœurs")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Noyau matern32, C = 0.0005, θ initial [ 1.017  0.133 -0.736] ; 4 cœurs
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Recharge le choix de la section 5 si le noyau Python a redémarré, et tire 300 points d'interpolation et 300 de prévision (graine différente de la section 5).
+\textbf{Pourquoi 300} : en $\Hd$, l'écart-type prédictif de HiGP coûte un gradient conjugué par point de test ; avec \num{113613} points d'entraînement, chaque paquet de 300 prend 10 minutes.
+\textbf{Le prix} : 300 points de test, c'est peu ; une différence de RMSE de 0,02 n'est pas significative.
+
+\subsection{Les hyperparamètres sur \num{20000} points}
+\begin{codebox}
+\begin{Verbatim}
+N_HYP, ITS_HYP = 20_000, 30
+trh = df[fit].sample(N_HYP, random_state=SEED)
+Xh, yh = features(trh, C_CHOISI), np.ascontiguousarray(trh["r"].values)
+THETA, pertes6, t_hyp = entrainer_higp(Xh, yh, NOYAU, THETA_INIT, ITS_HYP, 0.05, **REGL)
+assert np.isfinite(THETA).all()
+print(f"{ITS_HYP} itérations en {t_hyp:.0f} s ({t_hyp / ITS_HYP:.1f} s/itération) ; {lisible(THETA, C_CHOISI)}")
+fig, ax = plt.subplots(figsize=(6, 3.5)); ax.plot(pertes6[1:])
+ax.set_xlabel("itération"); ax.set_ylabel("perte / n (estimée)"); ax.set_title(f"Entraînement H² sur {N_HYP} points"); plt.show()
+(DATA_DIR / "chicago_params_section6.json").write_text(json.dumps({"theta": THETA.tolist()}))
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+30 itérations en 939 s (31.3 s/itération) ; {'l_miles': np.float64(1.1228238199414542), 'l_semaines': np.float
+72
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.5\linewidth]{perte_h2_20k.png}
+\caption{Perte estimée pendant l'entraînement $\Hd$ sur \num{20000} points.}
+\end{figure}
+\textbf{Ce que ça fait.} \num{20000} points d'ajustement, démarrage à chaud depuis le point de la grille, 30 itérations d'Adam, pas 0,05. C'est le premier calcul en $\Hd$ ($n\ge\num{20000}$).
+\textbf{Lecture.} 939 s (31 s par itération). $\ell=1{,}12$ mile (2246 semaines), $f^2=0{,}59$, $s=0{,}39$ : très proche de la section 5. La perte descend peu : le point de départ était déjà bon.
+\textbf{Pourquoi pas sur les \num{113613} points} : 114 s par évaluation (section~\ref{sec:cout}), soit $\approx1$ heure pour 30 itérations ; et les hyperparamètres bougent peu entre \num{3000} et \num{20000} points.
+\textbf{Critique} : c'est une économie, pas une preuve. On n'a pas vérifié qu'un entraînement sur tout l'ensemble donnerait le même point.
+
+\subsection{Le coût}\label{sec:cout}
+\begin{codebox}
+\begin{Verbatim}
+N_H2 = [20_000, 50_000, int(fit.sum())]
+N_DENSE = [10_000, 20_000]
+def temps_grad(n, mvtype):
+    d = df[fit].sample(n, random_state=SEED) if n < fit.sum() else df[fit]
+    X, y = features(d, C_CHOISI), np.ascontiguousarray(d["r"].values)
+    t0 = time.perf_counter()
+    pb = higp.gprproblem.setup(data=X, label=y, kernel_type=NOYAUX_HIGP[NOYAU], mvtype=mvtype, seed=SEED, **REGL)
+    pb.grad(THETA); del pb
+    return time.perf_counter() - t0
+couts = []
+for n in N_H2:
+    couts.append(dict(n=n, mode="H2 (Auto)", secondes=temps_grad(n, higp.MatvecAuto))); print(couts[-1], flush=True)
+for n in N_DENSE:
+    couts.append(dict(n=n, mode="dense (OTF)", secondes=temps_grad(n, higp.MatvecOTF))); print(couts[-1], flush=True)
+couts = pd.DataFrame(couts)
+fig, ax = plt.subplots(figsize=(6.5, 4))
+for mode, g in couts.groupby("mode"):
+    ax.loglog(g["n"], g["secondes"], "o-", label=mode)
+n_ref = np.array([10_000, N_H2[-1]]); t_ref = couts.query("mode == 'dense (OTF)'")["secondes"].iloc[0]
+ax.loglog(n_ref, t_ref * n_ref / n_ref[0], "k:", lw=1, label="pente 1")
+ax.loglog(n_ref, t_ref * (n_ref / n_ref[0])**2, "k--", lw=1, label="pente 2")
+ax.set_xlabel("n"); ax.set_ylabel("secondes par évaluation"); ax.legend(); plt.show()
+couts.pivot(index="n", columns="mode", values="secondes").round(2)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+{'n': 20000, 'mode': 'H2 (Auto)', 'secondes': 28.56788679300007}Set random seed to 23
+{'n': 50000, 'mode': 'H2 (Auto)', 'secondes': 58.01971566000066}
+{'n': 113613, 'mode': 'H2 (Auto)', 'secondes': 114.23007741000038}Setting up GPR problem with 113613 samples a
+{'n': 10000, 'mode': 'dense (OTF)', 'secondes': 21.64585240999986}Set random seed to 23
+{'n': 20000, 'mode': 'dense (OTF)', 'secondes': 84.72234961700087}Set random seed to 23
+mode    H2 (Auto)  dense (OTF)
+n                             
+10000         NaN        21.65
+20000       28.57        84.72
+50000       58.02          NaN
+113613     114.23          NaN
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.5\linewidth]{cout_evaluation.png}
+\caption{Temps d'une évaluation perte + gradient : $\Hd$ contre dense à la volée.}
+\end{figure}
+\textbf{Ce que ça fait.} Mesure le temps de \texttt{setup} + \texttt{grad} en $\Hd$ (\texttt{MatvecAuto}) et en dense à la volée (\texttt{MatvecOTF}). \textbf{Lecture} : en $\Hd$, 28,6 s à \num{20000},
+58 s à \num{50000}, 114 s à \num{113613} : pente $\approx0{,}8$, presque linéaire. En dense, pente $\approx2$ : 85 s à \num{20000}, environ \num{2700} s extrapolés à pleine taille (24 fois plus).
+\textbf{Remarque} : à \num{20000} points, le gain n'est que de 3 : les $\Hd$ ne paient qu'à partir de quelques dizaines de milliers de points. \textbf{Critique} : une seule mesure par taille ;
+le dense à pleine taille est extrapolé.
+
+\subsection{Plus de données, meilleures prédictions ?}
+\begin{codebox}
+\begin{Verbatim}
+N_PRED = [3_000, 10_000, 20_000, 50_000, int(fit.sum())]
+res_pred = []
+for n in N_PRED:
+    d = df[fit].sample(n, random_state=SEED) if n < fit.sum() else df[fit]
+    X, y = features(d, C_CHOISI), np.ascontiguousarray(d["r"].values)
+    ligne = dict(n=n)
+    for tache, Xt, dt_ in [("interp", X6i, te6_int), ("prev", X6p, te6_prev)]:
+        t0 = time.perf_counter()
+        p = higp.gpr_prediction(data_train=X, label_train=y, data_prediction=Xt, kernel_type=NOYAUX_HIGP[NOYAU],
+                                gp_params=THETA, niter=500, tol=1e-6)
+        e = evaluer(p.prediction_mean, p.prediction_stddev, dt_)
+        ligne |= {f"RMSE_{tache}": e["RMSE"], f"NLPD_{tache}": e["NLPD"], f"s_{tache}": time.perf_counter() - t0}
+    ligne["memoire_go"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
+    res_pred.append(ligne); print({k: round(v, 3) for k, v in ligne.items()}, flush=True)
+res_pred = pd.DataFrame(res_pred)
+
+ref_i = rmse_comptes(vers_comptes(te6_int.m + eff_cell.reindex(te6_int.cellule).values), te6_int)
+ref_p = rmse_comptes(vers_comptes(te6_prev.m + eff_cell.reindex(te6_prev.cellule).values), te6_prev)
+fig, axes = plt.subplots(1, 3, figsize=(15, 3.6))
+for ax, (col, ref) in zip(axes, [("RMSE_interp", ref_i), ("RMSE_prev", ref_p), ("s_interp", None)]):
+    ax.semilogx(res_pred["n"], res_pred[col], "o-", label="GP (HiGP)")
+    if ref is not None:
+        ax.axhline(ref, c="k", ls="--", label="cellule + tendance + saisons")
+    ax.set_xlabel("n"); ax.set_title(col); ax.legend()
+axes[2].set_yscale("log"); plt.tight_layout(); plt.show()
+print(f"Références sur ces 300 points : interpolation {ref_i:.4f}, prévision {ref_p:.4f}")
+res_pred.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+{'n': 3000, 'RMSE_interp': 1.385, 'NLPD_interp': 0.993, 's_interp': 1.42, 'RMSE_prev': 1.353, 'NLPD_prev': 1.0
+{'n': 10000, 'RMSE_interp': 1.337, 'NLPD_interp': 0.97, 's_interp': 19.896, 'RMSE_prev': 1.286, 'NLPD_prev': 0
+{'n': 20000, 'RMSE_interp': 1.316, 'NLPD_interp': 0.968, 's_interp': 64.925, 'RMSE_prev': 1.295, 'NLPD_prev': 
+{'n': 50000, 'RMSE_interp': 1.313, 'NLPD_interp': 0.973, 's_interp': 211.904, 'RMSE_prev': 1.299, 'NLPD_prev':
+{'n': 113613, 'RMSE_interp': 1.318, 'NLPD_interp': 0.973, 's_interp': 596.036, 'RMSE_prev': 1.309, 'NLPD_prev'
+Références sur ces 300 points : interpolation 1.3112, prévision 1.3510
+        n  RMSE_interp  NLPD_interp  s_interp  RMSE_prev  NLPD_prev    s_prev  \
+0    3000       1.3854       0.9926    1.4196     1.3530     1.0294    1.5190   
+1   10000       1.3371       0.9695   19.8957     1.2863     0.9811   22.4824   
+2   20000       1.3156       0.9680   64.9246     1.2955     0.9877   63.7680   
+3   50000       1.3135       0.9729  211.9043     1.2987     0.9828  218.5449   
+4  113613       1.3184       0.9734  596.0360     1.3092     0.9888  600.8834   
+
+   memoire_go  
+0      3.9253  
+1      5.1895  
+2      5.1895  
+3      5.3243  
+4      7.8548  
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.95\linewidth]{prediction_vs_n.png}
+\caption{RMSE d'interpolation, de prévision, et temps de prédiction selon le nombre de points d'entraînement.}
+\end{figure}
+\textbf{Ce que ça fait.} Mêmes hyperparamètres, mêmes 300+300 points de test, et un nombre croissant de points d'entraînement ; on mesure RMSE, NLPD, temps et mémoire.
+\textbf{Lecture.}
+\begin{itemize}[itemsep=1pt]
+\item De \num{3000} à \num{20000} points, la RMSE d'interpolation passe de 1,39 à 1,32 : plus de semaines par cellule, meilleure connaissance des niveaux.
+\item \textbf{Au-delà de \num{20000}, plus rien ne bouge} (1,316 à 1,318). Avec $\ell_{\text{temps}}$ de 2000 semaines, \num{20000} points (66 semaines par cellule) suffisent à connaître chaque niveau.
+\item Le GP rejoint à peu près la référence (1,31 contre 1,31 en interpolation ; 1,31 contre 1,35 en prévision sur ces 300 points), sans la battre clairement.
+\item Le temps croît fortement : 1,4 s à \num{3000}, 596 s à pleine taille, presque entièrement pour les écarts-types (un gradient conjugué par point de test).
+\end{itemize}
+\textbf{Conclusion} : sur ce jeu, \textbf{toutes les données ne servent à rien} pour la prédiction. Les $\Hd$ permettent de les utiliser, mais le modèle n'en a pas besoin.
+
+\subsection{La prévision à l'échelle de la ville}
+\begin{codebox}
+\begin{Verbatim}
+sem_vues = [S_FIN_TRAIN + 1, S_FIN_TRAIN + 2, S_FIN_TRAIN + 13, S_FIN_TRAIN + 26, S_FIN_TRAIN + 52, S_FIN_TRAIN + 78,
+            S_FIN_TRAIN + 100, S_FIN_TRAIN + 104]
+d8 = df[df.semaine.isin(sem_vues)]
+t0 = time.perf_counter()
+Xf, yf, X8 = features(df[fit], C_CHOISI), np.ascontiguousarray(df[fit]["r"].values), features(d8, C_CHOISI)
+mu8 = []
+for k in range(0, X8.shape[1], 302):      # par paquets d'une semaine (302 cellules) : limite la mémoire de la prédiction
+    p8 = higp.gpr_prediction(data_train=Xf, label_train=yf, data_prediction=np.ascontiguousarray(X8[:, k:k + 302]),
+                             kernel_type=NOYAUX_HIGP[NOYAU], gp_params=THETA, niter=500, tol=1e-6)
+    mu8.append(p8.prediction_mean)
+t8 = time.perf_counter() - t0
+n_gp = vers_comptes(np.concatenate(mu8) * Z_ECT + d8.m.values)
+n_ref = vers_comptes(d8.m.values + eff_cell.reindex(d8.cellule).values)
+par_sem = pd.DataFrame({"semaine": d8.semaine.values, "e_gp": (n_gp - d8.n.values) ** 2, "e_ref": (n_ref - d8.n.values) ** 2})
+par_sem = np.sqrt(par_sem.groupby("semaine").mean()).rename(columns={"e_gp": "RMSE GP", "e_ref": "RMSE référence"})
+par_sem.index = par_sem.index - S_FIN_TRAIN
+par_sem.index.name = "horizon (semaines)"
+print(f"Prédiction de {len(d8)} points avec {int(fit.sum())} points d'entraînement : {t8:.0f} s")
+print(f"Sur ces 8 semaines : RMSE GP {np.sqrt(np.mean((n_gp - d8.n.values) ** 2)):.4f}, référence {np.sqrt(np.mean((n_ref - d8.n.values) ** 2)):.4f}")
+
+# Cartes : moyenne sur les 8 semaines
+def vers_carte(v):
+    m = pd.Series(v).groupby(d8.cellule.values).mean(); c_ = np.full((GY, GX), np.nan); c_[cy[m.index], cx[m.index]] = m.values; return c_
+fig, axes = plt.subplots(1, 3, figsize=(11, 5.5))
+vmax = np.nanmax(vers_carte(d8.n.values))
+for ax, (titre, v) in zip(axes, [("observé", d8.n.values), ("GP (HiGP)", n_gp), ("cellule + tendance + saisons", n_ref)]):
+    im = ax.imshow(vers_carte(v), origin="lower", extent=[bx[0], bx[-1], by[0], by[-1]], cmap="magma_r", vmin=0, vmax=vmax)
+    ax.set_title(titre); ax.set_xticks([]); ax.set_yticks([])
+fig.colorbar(im, ax=axes, shrink=0.7, label="agressions / semaine (moyenne des 8 semaines)")
+plt.show()
+par_sem.round(3)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Prédiction de 2416 points avec 113613 points d'entraînement : 4832 s
+Sur ces 8 semaines : RMSE GP 1.1182, référence 1.1786
+                    RMSE GP  RMSE référence
+horizon (semaines)                         
+1                     1.052           1.118
+2                     1.016           1.052
+13                    1.158           1.200
+26                    1.273           1.296
+52                    1.034           1.109
+78                    1.215           1.255
+100                   1.010           1.021
+104                   1.155           1.337
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.95\linewidth]{cartes_prevision.png}
+\caption{Moyenne sur 8 semaines de test : observé, GP, référence.}
+\end{figure}
+\textbf{Ce que ça fait.} Prévoit toutes les cellules pour 8 semaines choisies (1, 2, 13, 26, 52, 78, 100 et 104 semaines après la fin de l'entraînement), avec les \num{113613} points.
+La prédiction se fait par paquets de 302 points (une semaine) : en un seul appel, la mémoire des écarts-types de HiGP explosait. Puis RMSE par horizon, et cartes.
+
+\textbf{Lecture.} 4832 s (80 min). RMSE sur ces 8 semaines : \textbf{GP 1,118 contre 1,179 pour la référence}, et le GP gagne à chaque horizon, de peu (1,010 contre 1,021 à 100 semaines) à
+nettement (1,155 contre 1,337 à 104 semaines). Sur les cartes, la référence surestime le South Side : le GP, en lissant dans l'espace, \og emprunte \fg{} l'information des voisins et corrige
+les cellules dont la moyenne historique est extrême. \textbf{Critique} : 8 semaines seulement, et le GP n'utilise que la moyenne (pas l'écart-type) ; la RMSE de 1,12 est proche du plancher de Poisson ($\approx1{,}1$).
+
+\section{Section 7 : le bilan}
+La dernière cellule rassemble les nombres clés dans \texttt{data/chicago\_bilan.json} et réaffiche le tableau final.
+
+%=====================================================================
+\part{Critiques et remarques}
+
+\section{Critiques des données}
+\begin{critique}[Ce qu'on ne sait pas, ou ce qui biaise]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Ce sont des agressions \emph{déclarées}.} Les variations peuvent refléter la police (patrouilles, politique d'enregistrement) autant que la criminalité. La baisse de 38\,\% n'est pas forcément une baisse réelle.
+\item \textbf{Repère inconnu} : les coordonnées sont en miles dans un repère propre aux auteurs ; impossible de superposer une carte réelle sans recalage.
+\item \textbf{Grille arbitraire} : des cases de 0,8 $\times$ 1,1 mile, alignées après rotation. Une autre grille donnerait d'autres comptages (problème de l'unité spatiale modifiable). Les cases coupent des quartiers.
+\item \textbf{Pas de population} : une cellule à fort taux peut simplement être très peuplée. Un modèle épidémiologique utiliserait un taux par habitant (une \og exposition \fg{}).
+\item \textbf{Semaines par arrondi} : semaines extrêmes incomplètes.
+\item \textbf{Cellules \og habitées \fg{} définies sur l'entraînement} : choix sensé (on ne regarde pas le test), mais une cellule vide en 2004--2011 et active en 2012--2013 serait ignorée.
+\end{itemize}
+\end{critique}
+
+\section{Critiques du modèle}\label{sec:critmodele}
+\begin{critique}[Ce que le GP de HiGP fait mal ici]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Vraisemblance gaussienne sur Anscombe} au lieu de Poisson : approximative pour les petits comptages (42\,\% de zéros). La NLPD sur l'échelle transformée ne juge pas la loi des comptages.
+\item \textbf{Inverse biaisée} : on transforme la moyenne prédite $\mu_z$ en $\mu_z^2/4-1/8$, en oubliant $\sigma_z^2/4$. Avec un bruit $s\approx0{,}39$ en échelle réduite, soit $0{,}39\times1{,}295^2\approx0{,}65$ en échelle $z$,
+  l'oubli vaut $\approx0{,}16$ agression par cellule-semaine : \textbf{on sous-estime systématiquement}. La référence fait la même chose, donc la comparaison reste équitable, mais les deux RMSE pourraient baisser. C'est l'amélioration la plus simple à tester.
+\item \textbf{Une seule longueur de corrélation} pour l'espace et le temps (pas d'ARD) : $C$ est fixé à la main ; le meilleur est au bord de la grille.
+\item \textbf{Pas de dynamique} : avec $\ell_{\text{temps}}\approx2000$ semaines, le GP prédit pour 2013 essentiellement le niveau moyen de la cellule, lissé dans l'espace. Il ne peut pas voir qu'un quartier évolue différemment des autres.
+\item \textbf{Tendance commune} à toutes les cellules, linéaire, prolongée deux ans : si un quartier baisse plus vite que la ville, le modèle le rate.
+\item \textbf{Moyenne ajustée avant le GP} (en deux temps) : l'incertitude sur les coefficients n'est pas propagée dans les écarts-types prédits.
+\item \textbf{Ce qui manquerait} : un noyau produit \og espace $\times$ temps \fg{} avec une composante périodique (ce qu'utilisent les auteurs), une vraisemblance de Poisson, une moyenne par cellule.
+\end{itemize}
+\end{critique}
+
+\section{Critiques du protocole (mes choix)}
+\begin{critique}[Ce que je referais autrement]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Petits ensembles de test} : \num{1000} points en section 5, 300 en section 6.3, 8 semaines en 6.4. Les écarts entre GP et référence (0,01 à 0,06) sont du même ordre que leur incertitude. Il faudrait des intervalles de confiance (bootstrap par cellule).
+\item \textbf{Validation par tirage au hasard} : un point d'interpolation a presque toujours ses deux semaines voisines dans l'ajustement : c'est une tâche facile, peu représentative de la prévision. Une validation \og dans le temps \fg{} (2011 comme validation) choisirait peut-être un autre $C$.
+\item \textbf{Grille de $C$ trop courte} vers le bas, et choix du noyau sans enjeu.
+\item \textbf{Hyperparamètres appris sur \num{20000} points}, non vérifiés sur l'ensemble complet.
+\item \textbf{Une seule graine}.
+\item \textbf{Pas de comparaison au modèle des auteurs} (binomiale négative + \emph{spectral mixture}) : ils ne publient pas de RMSE comparable, et leur modèle n'est pas faisable dans HiGP.
+\end{itemize}
+\end{critique}
+
+\section{Critiques de HiGP}
+\begin{critique}[Ce que ce jeu révèle]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Ce qui marche} : justesse ($2\times10^{-6}$), passage à l'échelle presque linéaire, réglages par défaut suffisants quand le bruit est grand.
+\item \textbf{La prédiction de l'écart-type est le goulot} : un gradient conjugué par point de test, et une mémoire qui explose si on prédit beaucoup de points d'un coup. Pour \num{31408} points de test, il faudrait plus de 15 heures.
+  Il manque une option \og moyenne seulement \fg{}, ou des écarts-types approchés.
+\item \textbf{Ce qui manque pour ce jeu} : vraisemblances non gaussiennes, noyaux ARD (une longueur par coordonnée), noyaux produits, fonction moyenne.
+\end{itemize}
+\end{critique}
+
+\section{Remarques générales}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Quand le calcul est juste, c'est le modèle qui limite.} Ici, HiGP calcule exactement le GP qu'on lui demande. Le gain sur la référence est modeste parce que le GP isotrope gaussien n'est pas le bon modèle, pas parce que les $\Hd$ approchent mal.
+\item \textbf{Pouvoir utiliser toutes les données ne veut pas dire en avoir besoin.} Au-delà de \num{20000} points, les prédictions ne changent plus. Avant de chercher une méthode qui passe à l'échelle, il vaut la peine de vérifier si un sous-échantillon suffit.
+\item \textbf{Le plancher de Poisson} : une partie de l'erreur est irréductible ($\approx\sqrt{\lambda}$). Comparer les RMSE à ce plancher évite d'attendre d'un modèle ce qu'aucun ne peut donner.
+\item \textbf{Ce que le GP apporte vraiment} : le lissage spatial des niveaux de cellule (emprunter de l'information aux voisins). C'est un effet classique des modèles hiérarchiques ; un modèle à effets aléatoires spatiaux, beaucoup plus simple, ferait probablement aussi bien.
+\end{itemize}
+
+%=====================================================================
+\part{Pour vérifier qu'on a compris}
+
+\section{Questions et réponses}
+\begin{enumerate}[itemsep=4pt]
+\item \textbf{Pourquoi transformer les comptages par Anscombe ?}\\
+  Pour rendre la variance du bruit à peu près constante (Poisson : variance = moyenne), car HiGP suppose un bruit gaussien de même variance partout.
+\item \textbf{Pourquoi HiGP est-il juste ici et pas sur le son ?}\\
+  Le bruit vaut 40\,\% de la variance : la matrice est bien conditionnée, gradient conjugué et Lanczos convergent vite.
+\item \textbf{Que représente $C$, et que veut dire $\ell_{\text{temps}}=2651$ semaines ?}\\
+  $C$ convertit les semaines en \og miles \fg{} pour un noyau isotrope. Une corrélation de 51 ans sur des données de 10 ans : le niveau de chaque cellule est quasi constant dans le temps.
+\item \textbf{Pourquoi \texttt{np.corrcoef} était-il le mauvais outil pour la corrélation spatiale ?}\\
+  Il retire la moyenne de chaque cellule, donc efface la carte des taux, qui est la structure spatiale cherchée.
+\item \textbf{Pourquoi la référence \og cellule + tendance + saisons \fg{} est-elle si forte ?}\\
+  Parce que l'essentiel de l'information est le niveau de chaque cellule, la tendance et la saison de la ville ; le reste est en grande partie du hasard de Poisson.
+\item \textbf{Pourquoi ne pas entraîner sur les \num{113613} points ?}\\
+  114 s par évaluation, et le gain attendu est nul : les hyperparamètres bougent peu, et les prédictions ne s'améliorent plus au-delà de \num{20000} points.
+\item \textbf{Quel biais introduit l'inverse $\mu_z^2/4-1/8$ ?}\\
+  Elle oublie la variance de $z$ : $\mathbb E[z^2]=\mu_z^2+\sigma_z^2$. On sous-estime les comptages d'environ $\sigma_z^2/4\approx0{,}16$.
+\item \textbf{Pourquoi le GP bat-il la référence sur la prévision du South Side ?}\\
+  Le lissage spatial tempère les moyennes historiques extrêmes en les rapprochant de celles des voisins.
+\item \textbf{Les $\Hd$ ont-elles un concurrent exact ici, comme Kalman pour le son ?}\\
+  Pas d'astuce exacte en 3D avec des points quelconques. Sur la grille complète cellule $\times$ semaine, une méthode de Kronecker (structure produit) serait possible, mais pas avec un noyau isotrope sur $(x,y,Ct)$ et 140 cellules manquantes.
+\end{enumerate}
+
+\section{Glossaire}
+\begin{description}[itemsep=1pt,font=\normalfont\bfseries]
+\item[LGCP] processus de Cox log-gaussien : comptages de Poisson dont le $\log$-taux est un GP.
+\item[Anscombe] $z=2\sqrt{n+3/8}$ : stabilise la variance d'une loi de Poisson.
+\item[Surdispersion] variance supérieure à la moyenne ; ici quasi absente (rapport 1,02).
+\item[ARD] une longueur de corrélation par coordonnée ; absent de HiGP, remplacé par le facteur $C$.
+\item[Cellule-semaine] une case de la grille pendant une semaine : l'unité statistique du jeu.
+\item[Plancher de Poisson] erreur irréductible $\sqrt{\lambda}$ même avec le vrai taux.
+\item[Démarrage à chaud] partir des hyperparamètres trouvés à l'étape précédente.
+\end{description}
+
+\section*{Références}
+\begin{itemize}[itemsep=1pt]
+\item K.~Dong, D.~Eriksson, H.~Nickisch, D.~Bindel, A.~G.~Wilson, \og Scalable log determinants for Gaussian process kernel learning \fg, NeurIPS 2017.
+\item H.~Huang, T.~Xu, Y.~Xi, E.~Chow, \og HiGP: A high-performance Python package for Gaussian Process \fg, arXiv:2503.02259, 2025.
+\item F.~J.~Anscombe, \og The transformation of Poisson, binomial and negative-binomial data \fg, \emph{Biometrika}, 1948.
+\item J.~Møller, A.~R.~Syversveen, R.~P.~Waagepetersen, \og Log Gaussian Cox processes \fg, \emph{Scand.\ J.\ Statist.}, 1998.
+\item A.~G.~Wilson, R.~P.~Adams, \og Gaussian process kernels for pattern discovery and extrapolation \fg, ICML 2013.
+\end{itemize}
+\end{document}

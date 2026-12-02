@@ -1,0 +1,411 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black}
+\sisetup{output-decimal-marker={,},group-separator={\,},group-minimum-digits=4}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newtcolorbox{resultat}[1][]{colback=green!5,colframe=green!40!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{attention}[1][]{colback=orange!6,colframe=orange!70!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{intuition}[1][]{colback=blue!4,colframe=blue!45!black,fonttitle=\bfseries,title={#1},breakable}
+
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\x}{\bm{x}}
+\newcommand{\y}{\bm{y}}
+\newcommand{\X}{\bm{X}}
+\newcommand{\I}{\bm{I}}
+\newcommand{\Kh}{\widehat{\bm{K}}}
+\newcommand{\Oc}{\mathcal{O}}
+\newcommand{\Hd}{\mathcal{H}^2}
+\graphicspath{{figures/}}
+
+\title{\textbf{HiGP sur le jeu \emph{Natural sound}}\\[0.3em]
+\large Forme d'onde en dimension 1 : GP exact par filtre de Kalman contre matrices $\Hd$}
+\author{Projet \og benchmark h-matrices \fg{} -- rapport du notebook \texttt{02\_higp\_son.ipynb}}
+\date{2 décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce rapport présente l'exécution complète du notebook \texttt{02\_higp\_son.ipynb}. Le jeu \emph{Natural sound} de Dong et al.\ (NeurIPS 2017) est une forme d'onde de \num{60000} échantillons
+dont 691 ont été retirés en 56 trous ; la tâche est de les reconstruire à partir des \num{59309} autres. L'entrée est le temps seul ($d=1$). HiGP y utilise les matrices $\Hd$.
+La dimension 1 offre un avantage rare : pour les noyaux de Matérn, un \textbf{filtre de Kalman} calcule le GP \emph{exact} en $\Oc(n)$. On peut donc juger HiGP contre la vérité exacte
+\emph{à pleine taille}, et pas seulement sur un petit échantillon comme pour \emph{Precipitation}. Le résultat principal est un échec instructif : sur ce signal très peu bruité,
+l'estimation stochastique de la perte de HiGP est biaisée dans les régions mal conditionnées, et l'entraînement converge vers des hyperparamètres très mauvais.
+\end{abstract}
+
+\begin{resultat}[Les conclusions en une page]
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item \textbf{GP : oui.} Combler des trous de 12 échantillons dans un signal lisse est de l'interpolation. Le GP exact (Matérn 5/2) fait SMAE 0,234, contre 0,37 pour l'interpolation linéaire.
+  Limites : signal non stationnaire (écart-type local variant d'un facteur 170) et oscillant, ce que les noyaux de HiGP ne représentent pas.
+\item \textbf{$\Hd$ : applicables mais pas le bon outil en 1D.} Une évaluation perte + gradient coûte \SI{20,7}{s} en $\Hd$ à \num{59309} points, contre $\approx\SI{1000}{s}$ en dense
+  (gain $\approx50$). Mais le filtre de Kalman donne la même chose, \emph{exactement}, en \SI{0,28}{s} : 75 fois plus vite.
+\item \textbf{HiGP avec ses réglages par défaut échoue.} Le bruit du signal est très faible (0,6 à 2\,\% de la variance) : la matrice est mal conditionnée. Avec 10 pas de Lanczos,
+  HiGP sous-estime $\log|\Kh|$, apprend un bruit 13 à 30 fois trop petit, et la vraie perte à son point est de $+3{,}3$ (morceau) et $+10{,}2$ (pleine taille) par point, contre $-0{,}75$ et $0{,}04$ à l'optimum.
+\item \textbf{Le mécanisme : un estimateur qui ment là où il entraîne l'optimiseur.} Près de l'optimum, l'estimation de HiGP est juste dès 50 pas de Lanczos (0,040 contre 0,042).
+  Dans la région à faible bruit, elle est fausse de 11 unités par point, même avec 100 pas : elle classe les points à l'envers.
+\item \textbf{Le solveur $\Hd$ est exact quand le système est bien conditionné} ($4\times10^{-6}$ avec 500 itérations de gradient conjugué, contre 50 par défaut).
+\item \textbf{Avec le noyau RBF}, HiGP trouve des hyperparamètres sensés ($\ell=10{,}2$ échantillons, comme les auteurs) et atteint SMAE 0,216, entre FITC (0,229) et SKI (0,201) des auteurs.
+\end{enumerate}
+\end{resultat}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Critique préalable : GP ou pas, $\Hd$ ou pas ?}
+
+\subsection{Les quatre jeux proposés}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l l c l Y@{}}
+\toprule
+\textbf{Jeu} & $n$ & $d$ & \textbf{Vraisemblance} & \textbf{Décision} \\
+\midrule
+Natural sound & \num{59309} / 691 & 1 & gaussienne & \textbf{gardé} (ce rapport) \\
+Precipitation 2010 & \num{528474} / \num{100000} & 3 & gaussienne & déjà traité \\
+Hickory (Cox log-gaussien) & \num{3600} cellules & 2 & Poisson & \textbf{écarté} : $n<\num{20000}$, donc aucun $\Hd$ ; Poisson indisponible \\
+Chicago assault & \num{157644} cellules & 3 & binomiale négative & gardé (rapport séparé), approximation gaussienne \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Pourquoi Hickory est écarté.} 60 × 60 = \num{3600} cellules : HiGP n'active les $\Hd$ que pour $n\ge\num{20000}$, et il calculerait en dense. Il n'y aurait aucune matrice hiérarchique
+dans l'expérience, et un GP exact y prend une fraction de seconde. De plus, avec 703 arbres pour \num{3600} cellules, la cible est faite de 0 et de 1 : il faut une vraisemblance de Poisson,
+que HiGP n'a pas.
+
+\subsection{Un GP a-t-il un sens ici ?}
+\textbf{Oui, avec des réserves.} Reconstruire quelques échantillons dans un signal échantillonné finement, c'est interpoler une fonction régulière : le cas d'école du GP, qui donne en plus une
+incertitude. La vraisemblance gaussienne est raisonnable (onde symétrique, bruit d'enregistrement). \textbf{Mais} un son est oscillant (corrélation négative après une demi-période),
+alors que les noyaux de HiGP (RBF, Matérn 3/2 et 5/2) ont une covariance positive et décroissante ; un noyau \emph{spectral mixture} serait le bon choix. Et un son est non stationnaire,
+alors que HiGP suppose la même variance partout.
+
+\subsection{Les matrices hiérarchiques ont-elles un sens ?}
+\textbf{Elles s'appliquent} : $d=1\le3$ et $n=\num{59309}\ge\num{20000}$, et un Cholesky demanderait \SI{28}{Go} et $7\times10^{13}$ opérations.
+\textbf{Mais en 1D il existe mieux} : un GP de noyau Matérn $\nu\in\{1/2,3/2,5/2\}$ est exactement un processus de Markov à 1, 2 ou 3 états (Hartikainen et Särkkä, 2010) ;
+le filtre de Kalman donne vraisemblance et prédictions \emph{exactes} en $\Oc(n)$. Sur une grille régulière, les matrices de Toeplitz (FFT) donnent aussi $\Oc(n\log n)$.
+
+\begin{intuition}[Décision]
+On garde le jeu, et on exploite le filtre de Kalman comme \textbf{référence exacte à pleine taille} : c'est l'occasion de juger HiGP à $n=\num{59309}$ contre la vérité.
+\end{intuition}
+
+\subsection{Environnement}
+Linux x86\_64, 4 cœurs, \SI{16,9}{Go} ; Python 3.12.3, NumPy 2.5.5, SciPy 1.18.1, PyTorch 2.15.0, numba 0.68.1, HiGP 2025.11.3 ; float64 ; graine 23. Durée totale : 1 h 21.
+Le notebook a besoin du fichier \texttt{kalman\_matern.py} et de \texttt{numba} (ajouté à \texttt{requirements.txt}).
+
+%=====================================================================
+\section{Les données}
+Fichier \texttt{demo/sound/audio\_data.mat} du dépôt \texttt{kd383/GPML\_SLD} (commit figé, SHA-256 vérifiée). Le script \texttt{demo\_sound.m} annonce \num{59306} points d'entraînement ;
+le fichier en contient \num{59309} (+ 691 = \num{60000}) : coquille de l'article. Contrôles passés : entraînement et test disjoints, couvrant exactement 1 à \num{60000}.
+\begin{itemize}[itemsep=1pt]
+\item 56 trous : 52 de 12 échantillons, les autres de 15 à 18 (trous accolés).
+\item Amplitude entre $-0{,}25$ et 0,22, moyenne $10^{-5}$, écart-type 0,041.
+\item Hyperparamètres de départ des auteurs (RBF) : $\ell=10$ échantillons, $\sigma_f=0{,}071$, $\sigma_n=0{,}0085$ (bruit $\approx4\,\%$ de la variance).
+\item Leurs meilleurs résultats stockés : \textbf{SMAE 0,201 (SKI)} et \textbf{0,229 (FITC)}.
+\end{itemize}
+
+%=====================================================================
+\section{Exploration}
+
+\subsection{Le signal}
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{signal.png}
+\caption{Le signal entier (en rouge, les échantillons cachés) et un zoom sur 600 échantillons.}
+\end{figure}
+\textbf{Lecture.} Des bouffées séparées de silences ; à l'échelle de l'échantillon, une onde très lisse et quasi périodique (période $\approx115$ échantillons dans le zoom).
+Un trou de 12 échantillons couvre une fraction de demi-oscillation : le combler, c'est prolonger une courbe lisse.
+
+\subsection{Distribution et stationnarité}
+\begin{figure}[H]
+\centering\includegraphics[width=0.48\linewidth]{distribution.png}\hfill\includegraphics[width=0.5\linewidth]{ecart_type_local.png}
+\caption{À gauche, distribution de l'amplitude (échelle log) et gaussienne de même écart-type. À droite, écart-type sur des fenêtres de 500 échantillons.}
+\end{figure}
+\textbf{Lecture.} Distribution symétrique (asymétrie $-0{,}10$) à queues lourdes (kurtosis en excès 5,9) : un mélange de variances. L'écart-type local varie de 0,0007 à 0,115,
+\textbf{un rapport de 170} : le signal est fortement non stationnaire. Conséquences : amplitude apprise de compromis, incertitudes mal calibrées, et hyperparamètres qui dépendent
+du morceau de signal utilisé.
+
+\subsection{Autocorrélation et spectre}
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{acf_spectre.png}
+\caption{Autocorrélation empirique et spectre lissé.}
+\end{figure}
+\textbf{Lecture.} Corrélation 0,96 à 1 échantillon, 0,77 à 5, 0,32 à 10 : portée d'une dizaine d'échantillons. Puis la corrélation devient \textbf{négative} (annulation à 14, minimum $-0{,}41$ à 23) :
+c'est l'oscillation, qu'un noyau RBF ou Matérn ne peut pas reproduire. Pour un trou de 12 échantillons, on reste dans la zone positive ; pour des trous plus longs, ce serait un problème.
+Le spectre a un pic vers 0,0135 cycle/échantillon (période $\approx74$) et d'autres raies : un spectre de son voisé.
+
+\begin{resultat}[Bilan de l'exploration]
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Y Y@{}}
+\toprule
+\textbf{Constat} & \textbf{Conséquence} \\
+\midrule
+Signal lisse, trous de $\approx12$ échantillons & interpolation : cas favorable au GP \\
+Corrélation 0,32 à 10 échantillons & $\ell\approx10$ échantillons (1 unité avec $U=10$) \\
+Corrélation négative après 14 échantillons, spectre à raies & noyaux de HiGP inadaptés à l'oscillation \\
+Écart-type local $\times170$ & non stationnaire : incertitudes mal calibrées \\
+Bruit faible ($\approx4\,\%$ selon les auteurs) & \textbf{matrice mal conditionnée} : $f^2/s$ grand et points serrés \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{resultat}
+
+%=====================================================================
+\section{Prétraitement, métriques, références}
+Entrée : indice divisé par $U=10$ (une unité = 10 échantillons), matrice $1\times n$. Cible : amplitude divisée par son écart-type (pas de centrage : moyenne nulle). Découpage des auteurs.
+Métriques : \textbf{SMAE} (celle de l'article : erreur absolue moyenne divisée par celle du prédicteur \og toujours 0 \fg), RMSE en amplitude, NLPD sur la cible réduite.
+\begin{center}\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Référence & SMAE & RMSE \\
+\midrule
+zéro & 1,000 & 0,0429 \\
+interpolation linéaire & \textbf{0,373} & 0,0154 \\
+spline cubique & 0,458 & 0,0221 \\
+Dong et al., SKI (meilleur stocké) & 0,201 & -- \\
+Dong et al., FITC (meilleur stocké) & 0,229 & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.} Un simple segment récupère 63\,\% de l'erreur triviale : c'est la référence à battre. La spline cubique dépasse dans les trous (elle extrapole les courbures).
+Les GP des auteurs atteignent 0,20 à 0,23.
+
+\paragraph{Une convention de HiGP.} Le modèle est $\Kh=f^2\kappa+s\I$ (variance du bruit $s$) et l'écart-type prédit inclut le bruit (voir le rapport \emph{Precipitation}).
+L'historique de \texttt{gpr\_torch\_minimize} vaut $(\text{NLL}-2\pi)/n$, où NLL est la log-vraisemblance négative \emph{totale} renvoyée par \texttt{pb.grad} (lu dans \texttt{higp/modules.py}).
+
+%=====================================================================
+\section{Petit morceau : GP exact contre HiGP}
+
+\subsection{Protocole}
+Morceau contigu (échantillons \num{19000} à \num{23500}) : \num{4447} points d'entraînement et 53 de test. GP exact en PyTorch (Cholesky), même paramétrisation que HiGP.
+Matérn 5/2, départ $\theta=(0;0;-3)$ (bruit initial 0,05 au lieu des 0,69 par défaut, très loin d'un son propre), Adam (pas 0,1, 60 itérations).
+
+\subsection{HiGP avec ses réglages par défaut}
+\begin{center}\small
+\begin{tabular}{@{}lcccccccc@{}}
+\toprule
+ & temps & $\ell$ (éch.) & $f^2$ & $s$ & perte exacte & SMAE & RMSE & NLPD \\
+\midrule
+GP exact & \SI{336}{s} & 20,5 & 1,37 & 0,0066 & $-0{,}754$ & \textbf{0,123} & 0,0032 & $-0{,}87$ \\
+HiGP défaut & \SI{20}{s} & 21,0 & 0,40 & 0,0005 & $+3{,}271$ & 1,083 & 0,0302 & 4,58 \\
+HiGP \texttt{niter}=50 & \SI{54}{s} & 28,9 & 7,13 & 0,0038 & $-0{,}684$ & 0,151 & 0,0039 & $-0{,}88$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+\centering\includegraphics[width=0.49\linewidth]{pertes_defaut.png}\hfill\includegraphics[width=0.49\linewidth]{pertes_niter50.png}
+\caption{Perte par point au fil des itérations : GP exact et estimations de HiGP (à gauche réglages par défaut, à droite avec \texttt{niter}=50).}
+\end{figure}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Avec les réglages par défaut, HiGP échoue} : bruit 13 fois trop petit ; à son point final, il croit la perte à $-1{,}36$ par point (mieux que l'optimum exact, $-0{,}75$), alors que la perte exacte y vaut $+3{,}27$.
+\item \textbf{Le solveur non plus ne converge pas} : à hyperparamètres identiques, les moyennes de HiGP diffèrent du GP exact de 2,0 (sur une cible d'écart-type 1). SMAE 1,08 : pire que prédire 0.
+\item \textbf{Avec \texttt{niter}=50} (et 500 itérations de gradient conjugué en prédiction), l'échec disparaît presque : SMAE 0,151 contre 0,123. Mais les hyperparamètres restent loin ($f^2=7{,}1$),
+  et l'écart au GP exact à hyperparamètres identiques vaut encore 0,028.
+\item \textbf{Pourquoi pas sur \emph{Precipitation} ni \emph{Chicago}} : le bruit y valait 35 à 40\,\% de la variance, la matrice était bien conditionnée. Ici, il vaut 0,6\,\%.
+\end{itemize}
+
+\subsection{\texorpdfstring{Diagnostic : précision de l'estimation de $\log|\Kh|$}{Diagnostic : précision de l'estimation de log|K|}}
+Aux hyperparamètres exacts (perte exacte $-0{,}7538$ par point), erreur de l'estimation de HiGP (5 graines) :
+\begin{center}\small
+\begin{tabular}{@{}cccrr@{}}
+\toprule
+\texttt{niter} & \texttt{nvec} & \texttt{afn\_rank} & erreur moyenne / $n$ & dispersion / $n$ \\
+\midrule
+10 & 10 & 50 & $-0{,}067$ & 0,003 \\
+20 & 10 & 50 & $-0{,}186$ & 0,005 \\
+50 & 10 & 50 & $+0{,}008$ & 0,008 \\
+100 & 10 & 50 & $+0{,}004$ & 0,006 \\
+50 & 50 & 50 & $+0{,}007$ & 0,002 \\
+50 & 10 & 200 & $+0{,}011$ & 0,003 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{attention}[Le mécanisme de l'échec]
+La quadrature de Lanczos estime $\log|\Kh|=\sum_i\log\lambda_i$ en quelques pas. Quand $\Kh$ est mal conditionnée, les petites valeurs propres (proches de $s$) ne sont pas \og vues \fg{} en 10 pas,
+et $\log|\Kh|$ est sous-estimé (le biais n'est même pas monotone : pire à 20 pas qu'à 10). Plus $s$ est petit, plus la sous-estimation est forte, et plus la perte estimée semble bonne :
+\textbf{l'estimateur pousse l'optimiseur vers des bruits de plus en plus petits}, ce qui aggrave le conditionnement. C'est un cercle vicieux. À partir de 50 pas, l'erreur tombe à $\approx0{,}01$ près de l'optimum.
+\end{attention}
+
+\subsection{Choix du noyau (GP exact)}
+\begin{center}\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Noyau & perte & SMAE & RMSE & NLPD & $\ell$ (éch.) & $f^2$ & $s$ \\
+\midrule
+\textbf{RBF} & $\mathbf{-0{,}833}$ & \textbf{0,102} & 0,0026 & $-1{,}15$ & 13,6 & 1,27 & 0,0064 \\
+Matérn 5/2 & $-0{,}754$ & 0,123 & 0,0032 & $-0{,}87$ & 20,5 & 1,37 & 0,0066 \\
+Matérn 3/2 & $-0{,}713$ & 0,154 & 0,0040 & $-0{,}66$ & 20,9 & 0,77 & 0,0061 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.} Plus le noyau est lisse, mieux c'est : RBF l'emporte nettement, comme chez les auteurs. On garde pourtant \textbf{Matérn 5/2} pour la section suivante, parce qu'il a une représentation
+d'état finie (filtre de Kalman exact) : c'est lui qui permet la comparaison exacte à pleine taille. Le RBF est testé à part (section~\ref{sec:rbf}).
+
+\subsection{Le GP exact par filtre de Kalman}
+Le module \texttt{kalman\_matern.py} écrit le GP Matérn 5/2 comme un système linéaire à 3 états $(f,f',f'')$ : entre deux échantillons séparés de $\Delta t$,
+$\mathbf z_{k+1}=e^{\mathbf F\Delta t}\mathbf z_k+\mathbf q_k$ avec $\mathbf q_k\sim\N(\mathbf 0,\mathbf P_\infty-\mathbf A\mathbf P_\infty\mathbf A^\top)$. Le filtre de Kalman donne la log-vraisemblance exacte,
+le lissage de Rauch-Tung-Striebel les prédictions exactes. \textbf{Vérification} : sur le morceau, même log-vraisemblance que Cholesky ($-3352{,}018$, écart $3\times10^{-6}$) et mêmes prédictions ($3\times10^{-8}$),
+en \SI{0,13}{s}.
+
+\begin{resultat}[Bilan de la section : exact contre HiGP sur le morceau]
+\begin{itemize}[itemsep=1pt]
+\item Réglages par défaut : \textbf{HiGP ne reproduit pas le GP exact} (bruit 13× trop petit, SMAE 1,08 contre 0,123).
+\item Cause : matrice mal conditionnée ; 10 pas de Lanczos sous-estiment $\log|\Kh|$ ; 50 itérations de CG ne suffisent pas en prédiction.
+\item Avec \texttt{niter}=50 et CG 500 : presque au niveau de l'exact (SMAE 0,151), 6 fois plus vite.
+\item Meilleur noyau : RBF ; Matérn 5/2 retenu pour sa référence exacte par Kalman, identique à Cholesky.
+\end{itemize}
+\end{resultat}
+
+%=====================================================================
+\section{Pleine taille : $\Hd$ contre GP exact}
+
+\subsection{Les hyperparamètres}
+\begin{figure}[H]
+\centering\includegraphics[width=0.58\linewidth]{pertes_pleine_taille.png}
+\caption{Perte estimée par HiGP en $\Hd$ sur \num{59309} points, et optimum exact (pointillés).}
+\end{figure}
+\begin{center}\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & $\ell$ (éch.) & $f^2$ & $s$ & NLL exacte / $n$ & estimée par HiGP & temps \\
+\midrule
+exact (Kalman + L-BFGS) & 16,5 & 1,84 & 0,035 & \textbf{0,042} & -- & \SI{4,5}{s} \\
+HiGP $\Hd$, \texttt{niter}=10 & 37,1 & 2,82 & 0,0011 & 12,26 & $-0{,}30$ & \SI{302}{s} \\
+HiGP $\Hd$, \texttt{niter}=50 & 35,2 & 9,17 & 0,0012 & 10,20 & $-0{,}98$ & \SI{495}{s} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.} L'optimum exact a un bruit 5 fois plus grand que sur le morceau : c'est la non-stationnarité (le signal entier mêle silences et bouffées). HiGP, avec les deux réglages,
+\textbf{part vers un bruit 30 fois trop petit}, et la vraie perte à son point est catastrophique (10 à 12 par point contre 0,04). Pendant ce temps, sa perte estimée descend régulièrement,
+jusqu'en dessous de l'optimum exact : HiGP croit s'améliorer alors qu'il s'éloigne.
+
+\subsection{Diagnostic à pleine taille}
+\begin{center}\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+point & NLL exacte / $n$ & HiGP \texttt{niter}=10 & \texttt{niter}=50 & \texttt{niter}=100 \\
+\midrule
+optimum exact & \textbf{0,042} & $-0{,}229$ & 0,040 & 0,041 \\
+point HiGP (\texttt{niter}=50) & \textbf{10,20} & $-0{,}096$ & $-0{,}983$ & $-0{,}460$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{attention}[Le résultat clé]
+Près de l'optimum, l'estimation de HiGP est juste dès 50 pas. Dans la région à faible bruit, elle est fausse de 11 unités par point, même avec 100 pas : \textbf{elle classe les deux points à l'envers}.
+Aucun réglage de l'optimiseur ne peut corriger ça. Ce n'est pas un défaut des $\Hd$ (le même mécanisme existait en dense sur le morceau), mais de l'estimation stochastique de $\log|\Kh|$ quand le bruit est très faible.
+\end{attention}
+
+\subsection{Coût d'une évaluation}
+\begin{figure}[H]
+\centering\includegraphics[width=0.6\linewidth]{cout_evaluation.png}
+\caption{Temps d'une évaluation perte + gradient (4 cœurs, float64, \texttt{niter}=50) ; Kalman : 4 évaluations de la NLL (gradient par différences finies).}
+\end{figure}
+\begin{center}\small
+\begin{tabular}{@{}rccc@{}}
+\toprule
+$n$ & $\Hd$ (s) & dense à la volée (s) & Kalman exact (s) \\
+\midrule
+\num{10000} & 9,9 & 33,4 & 0,05 \\
+\num{20000} & 11,5 & 121,7 & 0,09 \\
+\num{30000} & -- & 257,0 & -- \\
+\num{40000} & 16,9 & -- & 0,19 \\
+\num{59309} & 20,7 & ($\approx1000$ extrapolé) & 0,28 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.} $\Hd$ : pente log-log $\approx0{,}4$ (en 1D, blocs lointains de rang très faible). Dense : pente $\approx1{,}9$. Gain $\Hd$ : $\times3{,}4$ à \num{10000} points, $\times10{,}6$ à \num{20000},
+$\approx\times50$ à pleine taille. Mais \textbf{Kalman est 75 fois plus rapide que $\Hd$}, et exact.
+
+\subsection{Reconstruire les trous}
+\begin{center}\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+ & SMAE & RMSE & NLPD & temps \\
+\midrule
+interpolation linéaire & 0,373 & 0,0154 & -- & -- \\
+Dong et al.\ : SKI / FITC & 0,201 / 0,229 & -- & -- & -- \\
+\textbf{GP exact (Kalman), Matérn 5/2, $\theta$ exact} & \textbf{0,234} & 0,0104 & 0,066 & \SI{0,2}{s} \\
+GP exact (Kalman), $\theta$ de HiGP & 0,254 & 0,0110 & 6,23 & -- \\
+HiGP $\Hd$, $\theta$ de HiGP, CG 50 & 3,139 & 0,0967 & 98,5 & \SI{73}{s} \\
+HiGP $\Hd$, $\theta$ de HiGP, CG 500 & 0,857 & 0,0285 & 41,3 & \SI{624}{s} \\
+HiGP $\Hd$ \textbf{RBF}, $\theta$ HiGP pleine taille, CG 500 & \textbf{0,216} & 0,0097 & 0,059 & \SI{476}{s} \\
+HiGP $\Hd$ RBF, $\theta$ exact du morceau, CG 500 & 0,184 & 0,0084 & 0,81 & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{trous.png}
+\caption{Quatre trous : vérité, GP exact ($\pm2\sigma$), HiGP (Matérn 5/2, ses hyperparamètres) avec 500 et 50 itérations de gradient conjugué.}
+\end{figure}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item Avec ses hyperparamètres, \textbf{la prédiction de HiGP ne converge pas}, même avec 500 itérations : écart de 1,75 avec la prédiction exacte aux mêmes hyperparamètres. Sur la figure, ses courbes partent en ligne droite hors du signal.
+\item Ces hyperparamètres ne sont pas si mauvais pour la moyenne (GP exact avec eux : SMAE 0,254), mais leur incertitude est catastrophique (NLPD 6,2) : le bruit 30 fois trop petit rend le GP sûr de lui et faux.
+\item Lors d'une première exécution, HiGP avait trouvé un bruit de 0,014 ; la prédiction $\Hd$ avec CG 500 coïncidait alors avec l'exacte à $4\times10^{-6}$ près, contre 0,047 avec CG 50.
+  \textbf{Le solveur $\Hd$ est exact quand le système est raisonnablement conditionné} ; c'est l'entraînement qui l'emmène là où il ne l'est plus.
+\end{itemize}
+
+\subsection{Le noyau RBF à pleine taille}\label{sec:rbf}
+HiGP $\Hd$, \texttt{niter}=50, départ depuis le RBF exact du morceau, 25 itérations (\SI{653}{s}) : $\ell=10{,}2$ échantillons (les auteurs : 10), $f^2=2{,}0$, $s=0{,}019$.
+Ici le bruit n'est pas parti vers 0. Prédiction (CG 500, \SI{476}{s}) : \textbf{SMAE 0,216, NLPD 0,059}, mieux que le Matérn 5/2 exact, entre FITC et SKI des auteurs.
+Avec les hyperparamètres exacts du morceau, la moyenne est encore meilleure (SMAE 0,184, mieux que tous les résultats stockés des auteurs), mais l'incertitude est trop étroite (NLPD 0,81).
+\textbf{Prudence} : pas de référence exacte pour le RBF à cette taille, donc pas de vérification de la convergence ; la NLPD raisonnable et la cohérence avec les auteurs sont des indices, pas une preuve.
+
+\begin{resultat}[Bilan de la pleine taille]
+\begin{itemize}[itemsep=1pt]
+\item GP exact Matérn 5/2 à pleine taille : 4,5 s d'optimisation, SMAE 0,234.
+\item HiGP Matérn 5/2 : hyperparamètres très mauvais (bruit 30× trop petit), estimation de la perte inversée, prédiction non convergée.
+\item HiGP RBF : hyperparamètres sensés, SMAE 0,216 (non vérifiable exactement).
+\item Coût : $\Hd$ $\approx50$ fois plus rapide que le dense, Kalman 75 fois plus rapide que $\Hd$.
+\end{itemize}
+\end{resultat}
+
+%=====================================================================
+\section{Conclusions}
+\begin{resultat}[Ce que l'on peut affirmer]
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item \textbf{Utiliser un GP : oui}, pour combler des trous courts dans un signal lisse (SMAE 0,22--0,23, contre 0,37 pour l'interpolation linéaire), en gardant en tête la non-stationnarité et l'oscillation.
+\item \textbf{Utiliser les $\Hd$ : pas en 1D.} Elles fonctionnent et passent à l'échelle, mais le filtre de Kalman est exact et 75 fois plus rapide pour les noyaux de Matérn.
+\item \textbf{GP exact contre HiGP} : sur un signal très peu bruité, l'estimation stochastique de $\log|\Kh|$ de HiGP est biaisée dans les régions mal conditionnées et inverse le classement des hyperparamètres.
+  Les réglages par défaut (\texttt{niter}=10, CG 50) sont insuffisants ; \texttt{niter}=50 et CG 500 suffisent près de l'optimum, pas loin de lui.
+\item \textbf{Hyperparamètres} : optimum exact Matérn 5/2 $\ell=16{,}5$ échantillons, $f^2=1{,}84$, $s=0{,}035$ ; HiGP RBF $\ell=10{,}2$, $f^2=2{,}0$, $s=0{,}019$.
+\end{enumerate}
+\end{resultat}
+
+\paragraph{Recommandations pour HiGP sur des données peu bruitées.}
+\texttt{niter} $\ge 50$ à l'entraînement ; \texttt{niter}=500 en prédiction ; vérifier la perte au point trouvé par une autre méthode quand c'est possible (Kalman en 1D, Cholesky sur un sous-échantillon) ;
+surveiller le bruit appris : s'il tombe vers 0, se méfier.
+
+\paragraph{Limites.}
+Une graine, un découpage ; 53 points de test sur le morceau ; les résultats de HiGP dépendent du point de départ (deux exécutions ont donné des bruits finaux de 0,014 et 0,0012) ; pas de référence exacte pour le RBF.
+
+\paragraph{Pistes.}
+Borner le bruit par en dessous (en ré-écrivant la paramétrisation) ; tester un noyau périodique ou \emph{spectral mixture} ailleurs (GPyTorch) ; comparer à un GP état-espace avec noyau quasi périodique.
+
+\appendix
+\section{Reproduire}
+\texttt{docker compose up --build}, puis exécuter \texttt{02\_higp\_son.ipynb} (avec \texttt{kalman\_matern.py} à côté). Durée sur 4 cœurs : 1 h 21, dont $\approx$15 min de GP exact PyTorch (section 5)
+et $\approx$55 min pour la section 6.
+
+\section*{Références}
+\begin{itemize}[itemsep=1pt]
+\item K.~Dong, D.~Eriksson, H.~Nickisch, D.~Bindel, A.~G.~Wilson, \og Scalable log determinants for Gaussian process kernel learning \fg, NeurIPS 2017. Dépôt \texttt{kd383/GPML\_SLD}.
+\item H.~Huang, T.~Xu, Y.~Xi, E.~Chow, \og HiGP: A high-performance Python package for Gaussian Process \fg, arXiv:2503.02259, 2025.
+\item J.~Hartikainen, S.~Särkkä, \og Kalman filtering and smoothing solutions to temporal Gaussian process regression models \fg, IEEE MLSP, 2010.
+\item A.~G.~Wilson, R.~P.~Adams, \og Gaussian process kernels for pattern discovery and extrapolation \fg, ICML 2013.
+\end{itemize}
+\end{document}

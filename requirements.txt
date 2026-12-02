@@ -4,3 +4,4 @@ scipy==1.18.1
 pandas
 matplotlib
 jupyterlab
+numba

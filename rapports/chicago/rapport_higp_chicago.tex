@@ -1,0 +1,467 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black}
+\sisetup{output-decimal-marker={,},group-separator={\,},group-minimum-digits=4}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newtcolorbox{resultat}[1][]{colback=green!5,colframe=green!40!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{attention}[1][]{colback=orange!6,colframe=orange!70!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{intuition}[1][]{colback=blue!4,colframe=blue!45!black,fonttitle=\bfseries,title={#1},breakable}
+
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\x}{\bm{x}}
+\newcommand{\y}{\bm{y}}
+\newcommand{\X}{\bm{X}}
+\newcommand{\I}{\bm{I}}
+\newcommand{\Kh}{\widehat{\bm{K}}}
+\newcommand{\Oc}{\mathcal{O}}
+\newcommand{\Hd}{\mathcal{H}^2}
+\graphicspath{{figures/}}
+
+\title{\textbf{HiGP sur le jeu \emph{Chicago assault}}\\[0.3em]
+\large Comptages spatio-temporels, approximation gaussienne et matrices $\Hd$ : expériences, résultats et leçons}
+\author{Projet \og benchmark h-matrices \fg{} -- rapport du notebook \texttt{03\_higp\_chicago.ipynb}}
+\date{2 décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce rapport présente, résultat par résultat, l'exécution complète du notebook \texttt{03\_higp\_chicago.ipynb}. On y applique HiGP (version 2025.11.3)
+au jeu \emph{Chicago assault} de Dong et al.\ (NeurIPS 2017) : les agressions enregistrées à Chicago de 2004 à 2013, comptées par cellule d'une grille
+$17\times26$ et par semaine. Après le prétraitement exact des auteurs, on obtient \num{126236} cellules-semaines d'entraînement (8 ans) et \num{31408} de test
+(les 2 années suivantes) : une tâche de \emph{prévision} en dimension $d=3$ (x, y, semaine). On commence par une critique : un GP est-il adapté à des comptages,
+et HiGP, qui n'a que la vraisemblance gaussienne, peut-il les traiter ? On explore ensuite les données, on construit le prétraitement (transformation d'Anscombe,
+moyenne paramétrique, échelle du temps), on valide HiGP contre un GP exact sur \num{3000} points, puis on passe à l'échelle en mode $\Hd$ jusqu'à \num{113613} points.
+\end{abstract}
+
+\begin{resultat}[Les conclusions en une page]
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item \textbf{GP : oui, avec une approximation assumée.} Les comptages sont presque poissonniens (variance/moyenne médiane 1,02) ; la transformation d'Anscombe
+  $z=2\sqrt{n+3/8}$ les rend compatibles avec la vraisemblance gaussienne de HiGP. La binomiale négative et l'approximation de Laplace des auteurs ne sont pas disponibles dans HiGP.
+\item \textbf{$\Hd$ : oui, c'est leur terrain.} $d=3$, $n=\num{113613}$, GP exact impossible ($\approx\SI{100}{Go}$ de matrice). Une évaluation perte + gradient coûte
+  \SI{114}{s} en $\Hd$, contre $\approx\SI{2700}{s}$ estimées en dense (gain $\times24$). La prédiction tient dans \SI{7,9}{Go}.
+\item \textbf{HiGP reproduit le GP exact} sur \num{3000} points : prédictions à $2\times10^{-6}$ près, mêmes hyperparamètres, mêmes métriques, et 5 à 12 fois plus vite.
+  Ici, les réglages par défaut suffisent (erreur de la perte estimée $<10^{-3}$ par point).
+\item \textbf{Le GP apprend une carte, pas une dynamique.} La meilleure échelle du temps est la plus petite testée ($C=\SI{0,0005}{mile/semaine}$) : longueur de corrélation
+  \SI{1,1}{mile} en espace et $\approx2250$ semaines en temps. Le GP lisse les niveaux des cellules entre voisines, quasi constants sur 8 ans.
+\item \textbf{Ce que ça rapporte : $\approx 5\,\%$ en prévision.} Sur 8 semaines de test (toutes les cellules), RMSE 1,118 contre 1,179 pour une référence additive forte
+  (moyenne de cellule + tendance + saisons). En interpolation, jeu égal. La précision plafonne dès $\approx\num{20000}$ points d'entraînement.
+\end{enumerate}
+\end{resultat}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Critique préalable : GP ou pas, $\Hd$ ou pas ?}
+
+\subsection{Les quatre jeux proposés}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l l c l Y@{}}
+\toprule
+\textbf{Jeu} & $n$ & $d$ & \textbf{Vraisemblance (article)} & \textbf{Décision} \\
+\midrule
+Natural sound & \num{59309} / 691 & 1 & gaussienne & gardé (rapport séparé) \\
+Precipitation 2010 & \num{528474} / \num{100000} & 3 & gaussienne & déjà traité (rapport séparé) \\
+Hickory (Cox log-gaussien) & \num{3600} cellules & 2 & Poisson & \textbf{écarté} : $n<\num{20000}$, donc aucun $\Hd$ dans HiGP ; et Poisson indisponible \\
+Chicago assault & \num{157644} cellules & 3 & binomiale négative & \textbf{gardé} (ce rapport), avec approximation gaussienne \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\textbf{Hickory} : 60 × 60 = \num{3600} cellules, et HiGP n'active les $\Hd$ que pour $n\ge\num{20000}$. L'expérience ne contiendrait aucune matrice hiérarchique ; un GP exact
+y prend une fraction de seconde. De plus, avec 703 arbres pour \num{3600} cellules, presque toutes les cellules contiennent 0 ou 1 arbre : aucune transformation ne rendrait la cible gaussienne,
+et HiGP n'a pas de vraisemblance de Poisson. Le jeu est donc hors sujet pour ce benchmark.
+
+\subsection{Un GP a-t-il un sens ici ?}
+\textbf{Pour.} Le taux d'agressions varie lentement dans l'espace (quartiers) et dans le temps (tendance, saisons) : deux cellules voisines, ou deux semaines d'une même cellule, ont des taux proches.
+C'est la structure de corrélation qu'un GP sait lisser, et il fournit une incertitude.
+
+\textbf{Contre (1) : des comptages.} Le bon modèle est un processus de Cox log-gaussien, $y_i\sim\text{Poisson}(e^{f(\x_i)})$ avec un GP sur $f$ ; Dong et al.\ utilisent une binomiale négative
+et l'approximation de Laplace. HiGP n'a que la régression à bruit gaussien. On contourne par une transformation stabilisatrice de variance (section~\ref{sec:cible}).
+
+\textbf{Contre (2) : la prévision.} Un GP stationnaire de moyenne nulle, prolongé loin des données, revient à sa moyenne. Ce qu'il prévoit à deux ans dépend donc de la moyenne choisie et de la
+longueur de corrélation en temps. Les auteurs utilisaient un noyau \emph{spectral mixture} à 20 composantes en temps ; HiGP n'a qu'un noyau isotrope avec une seule longueur de corrélation.
+
+\subsection{Les matrices hiérarchiques ont-elles un sens ?}
+Oui. $d=3$ et $n\ge\num{20000}$ : HiGP passe en $\Hd$. Un GP exact demanderait $\num{126236}^2\times8$ octets $\approx\SI{127}{Go}$ et $\approx7\times10^{14}$ opérations pour Cholesky.
+Les points forment une grille régulière : une méthode de Kronecker/Toeplitz (SKI, utilisée par les auteurs) serait possible, mais seulement sur une grille complète ; les $\Hd$ ne demandent aucune structure.
+Contrairement au cas 1D du son, il n'existe pas ici d'astuce exacte en $\Oc(n)$.
+
+\begin{intuition}[Décision]
+On garde le jeu, en assumant l'approximation gaussienne, et on juge son utilité contre des références simples (la moyenne par cellule des auteurs, et une version enrichie).
+\end{intuition}
+
+\subsection{Environnement d'exécution}
+Machine Linux x86\_64, \textbf{4 cœurs}, \SI{16,9}{Go} de mémoire ; Python 3.12.3, NumPy 2.5.5, SciPy 1.18.1, pandas 3.1.2, PyTorch 2.15.0, HiGP 2025.11.3 ; tout en float64 ;
+graine 23. Le notebook tourne dans le conteneur Docker du projet (sur le Mac, 8 cœurs visibles : temps plus courts, pentes identiques).
+
+%=====================================================================
+\section{Les données et le prétraitement des auteurs}
+
+\subsection{Provenance}
+Fichier \texttt{demo/crime/chicago\_assault.mat} du dépôt \texttt{kd383/GPML\_SLD} (commit figé \texttt{6978138}, empreinte SHA-256 vérifiée). Il contient une matrice \texttt{crime}
+de \num{233470} lignes et 3 colonnes : position x, position y, jour (0 = 1\textsuperscript{er} janvier 2004, jusqu'à 3646). Les positions ne sont pas des degrés : leur étendue
+($\approx 21\times26$) correspond aux dimensions de Chicago en \textbf{miles}, et on les traite comme tels (1 mile = \SI{1,61}{km}).
+
+\subsection{Les étapes de \texttt{demo\_crime.m}, reproduites à l'identique}
+\begin{enumerate}[itemsep=1pt]
+\item Exclusion de l'aéroport O'Hare ($x>4{,}5$) : \num{233088} incidents.
+\item Semaines : \texttt{round(jour/7)}, de 0 à 521.
+\item Rotation de 10° pour aligner la ville sur la grille.
+\item Grille $17\times26$ sur $[8{,}15;22]\times[-3{,}5;24]$, comptage par cellule et par semaine.
+\item Entraînement : semaines 0 à 417 (8 ans) ; test : semaines 418 à 521 (2 ans).
+\item Suppression des cellules sans aucun incident pendant l'entraînement (lac, zones vides) : 302 cellules habitées sur 442.
+\end{enumerate}
+On obtient \textbf{exactement} \num{126236} cellules-semaines d'entraînement et \num{31408} de test, soit les \num{157644} du tableau de départ. Seuls 31 incidents tombent hors de la grille.
+
+\begin{attention}[Le piège de la rotation]
+MATLAB (\texttt{affine2d}) multiplie des vecteurs \emph{lignes} à droite, $[x\ y\ 1]\,T$. Avec la matrice $T$ du script, on obtient
+$x'=x\cos10^\circ+y\sin10^\circ$ et $y'=-x\sin10^\circ+y\cos10^\circ$ : une rotation de $-10^\circ$. En appliquant $T$ à des vecteurs colonnes, comme on le ferait spontanément en Python,
+on tourne dans l'autre sens, et 26\,\% des incidents sortent de la grille. C'est en vérifiant les nombres des auteurs que l'erreur apparaît.
+\end{attention}
+
+%=====================================================================
+\section{Exploration}
+
+\subsection{La carte des taux}
+\begin{figure}[H]
+\centering\includegraphics[width=0.42\linewidth]{carte_taux.png}
+\caption{Taux moyen d'agressions par cellule et par semaine, 2004--2011.}
+\end{figure}
+\textbf{Lecture.} Le taux varie d'un facteur \num{3000} entre cellules (0,002 à 6,9 par semaine, médiane 1,1). Deux foyers dominent, le \emph{West Side} ($y\approx13$--16) et le \emph{South Side}
+($y\approx4$--8). La carte est \textbf{lisse} : une cellule chaude a des voisines chaudes. C'est la structure spatiale qu'un GP peut exploiter pour lisser le bruit de chaque cellule.
+
+\subsection{Tendance et saisons}
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{serie_temps.png}
+\caption{Agressions par semaine dans toute la ville ; en orange, moyenne glissante sur 52 semaines. Le trait pointillé sépare entraînement et test.}
+\end{figure}
+\textbf{Lecture.} Une \textbf{baisse de 38\,\%} en 10 ans (545 agressions par semaine en 2004, 338 en 2013) : la période de test est plus calme que l'entraînement. Et une \textbf{saison} marquée
+(pic estival, creux hivernal). Ces effets touchent toute la ville ; on les met dans la moyenne du modèle, puisque le noyau isotrope de HiGP ne sait pas représenter une périodicité.
+
+\subsection{Comptages et surdispersion}
+\begin{figure}[H]
+\centering\includegraphics[width=0.9\linewidth]{comptages_dispersion.png}
+\caption{À gauche, distribution des comptages par cellule-semaine (échelle log). À droite, rapport variance/moyenne de chaque cellule après correction de la tendance et des saisons (1 = Poisson).}
+\end{figure}
+\textbf{Lecture.} Les comptages sont petits (moyenne 1,56, médiane 1, 42\,\% de zéros, 99\,\% $\le 9$) : c'est le cas le plus défavorable pour une approximation gaussienne.
+Mais une fois la tendance et la saison retirées, le rapport variance/moyenne vaut \textbf{1,02 en médiane} (0,95 à 1,15 pour 80\,\% des cellules) : les comptages sont presque poissonniens.
+La transformation d'Anscombe, faite pour Poisson, est donc adaptée.
+
+\subsection{Corrélations en espace et en temps}\label{sec:correl}
+\begin{figure}[H]
+\centering\includegraphics[width=0.95\linewidth]{correlations.png}
+\caption{Corrélation du résidu $z$ (après retrait de la moyenne de chaque semaine) : entre cellules la même semaine selon la distance, et pour une même cellule selon le décalage en semaines.}
+\end{figure}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{En espace} : 0,42 entre cellules voisines (\SI{0,8}{mile}), 0,22 à \SI{2,5}{miles}, 0,11 à \SI{3,5}{miles}, nulle au-delà de \SI{5}{miles}. Portée : 2 à 3 miles.
+\item \textbf{En temps} : 0,60 à 0,62 \emph{quel que soit le décalage}, d'une semaine à six ans. Le résidu d'une cellule est un \textbf{niveau persistant} plus un bruit indépendant d'une semaine à l'autre ($\approx40\,\%$ de la variance : le bruit de Poisson).
+\item \textbf{Conséquence} : 300 semaines doivent \og valoir \fg{} beaucoup moins que 2 miles, donc $C\ll 0{,}007$ mile/semaine. Et pour la prévision, ce qui se transporte d'une année à l'autre est la \emph{carte} des niveaux : il n'y a presque pas de mémoire courte à exploiter.
+\end{itemize}
+
+\begin{resultat}[Bilan de l'exploration]
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}Y Y@{}}
+\toprule
+\textbf{Constat} & \textbf{Conséquence} \\
+\midrule
+Carte des taux lisse, deux foyers & structure spatiale exploitable par un GP \\
+Tendance $-38\,\%$, saison estivale & dans la moyenne du modèle, pas dans le noyau \\
+Comptages petits (médiane 1, 42\,\% de zéros) & approximation gaussienne fragile : Anscombe \\
+Variance $\approx$ moyenne (1,02) & presque Poisson : Anscombe adaptée \\
+Portée spatiale 2--3 miles, corrélation temporelle plate & $C$ très petit ; le GP apprendra une carte persistante \\
+$\approx40\,\%$ de bruit non corrélé & plafond de précision élevé \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{resultat}
+
+%=====================================================================
+\section{Modèle et prétraitement}
+
+\subsection{Le modèle de HiGP}
+Comme établi dans le rapport \emph{Precipitation} : $\Kh=f^2\kappa(\X,\X)+s\I$ (la variance du bruit est $s$, contrairement à ce que dit la documentation), hyperparamètres passés par softplus,
+perte = log-vraisemblance marginale négative, et écart-type prédit \emph{bruit inclus}. Une précision de plus, lue dans \texttt{higp/modules.py} : l'historique renvoyé par
+\texttt{gpr\_torch\_minimize} vaut $(\text{NLL}-2\pi)/n$, où NLL est la log-vraisemblance négative totale que renvoie \texttt{pb.grad}.
+
+\subsection{La cible : transformation d'Anscombe}\label{sec:cible}
+\[ z = 2\sqrt{n+3/8}. \]
+Pour une loi de Poisson de moyenne $\lambda$ pas trop petite, $z$ est approximativement gaussienne de variance 1, quel que soit $\lambda$ : c'est ce qui autorise un bruit gaussien constant.
+Pour $\lambda<1$, l'approximation se dégrade. Retour aux comptages : $\hat n=\hat z^2/4-1/8$, tronqué à 0.
+
+\subsection{La moyenne}
+HiGP suppose une moyenne nulle : on retire une moyenne paramétrique ajustée par moindres carrés sur l'entraînement, $m(t)=\beta_0+\beta_1 t/52+\sum_{k=1}^2[\beta_{2k}\sin(2\pi kt/52{,}18)+\beta_{2k+1}\cos(2\pi kt/52{,}18)]$.
+Coefficients : constante 2,633, pente $-0{,}045$ par an, harmoniques $(0{,}013;-0{,}173)$ et $(-0{,}011;-0{,}051)$. On \textbf{ne met pas} d'effet par cellule : c'est au GP d'apprendre la carte.
+Le résidu est réduit par son écart-type (1,295).
+
+\subsection{Échelle du temps}
+Entrées : $(x, y, C\,t)$ en miles, $3\times n$. $C$ est choisi en section~\ref{sec:choix}.
+
+\subsection{Deux tâches d'évaluation}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Prévision} (la tâche des auteurs) : les \num{31408} cellules-semaines de 2012--2013.
+\item \textbf{Interpolation} : 10\,\% des cellules-semaines d'entraînement, tirées au hasard et retirées de l'ajustement (\num{12623}). Elles servent à choisir noyau et $C$.
+\end{itemize}
+L'ajustement se fait sur les \num{113613} cellules-semaines restantes.
+
+\subsection{Métriques et références}
+RMSE sur les comptages (la métrique de \texttt{demo\_crime.m}) et NLPD sur le résidu réduit. Trois références sans GP, calculées sur toutes les cellules-semaines de chaque tâche :
+\begin{center}\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+RMSE (agressions par cellule-semaine) & interpolation & prévision \\
+\midrule
+moyenne globale (tendance + saisons) & 2,022 & 1,609 \\
+moyenne par cellule (\og expected \fg{} des auteurs) & 1,364 & 1,279 \\
+\textbf{cellule + tendance + saisons} & \textbf{1,329} & \textbf{1,174} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.} La différence entre cellules domine tout. Ajouter la tendance aide surtout en prévision (la ville se calme). La dernière ligne, un modèle additif classique, est \textbf{la référence à battre}.
+La prévision a une RMSE plus faible parce que les comptages de 2012--2013 sont plus petits, pas parce qu'elle est plus facile.
+
+\begin{resultat}[Bilan du prétraitement]
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l l Y@{}}
+\toprule
+\textbf{Étape} & \textbf{Choix} & \textbf{Pourquoi} \\
+\midrule
+Cible & Anscombe $2\sqrt{n+3/8}$ & comptages presque poissonniens ; variance stabilisée \\
+Moyenne & constante + tendance + 2 harmoniques & HiGP exige une moyenne nulle ; noyau sans périodicité \\
+Entrées & $(x,y)$ en miles, $t\times C$ & une seule $\ell$ dans HiGP \\
+Validation & 10\,\% de l'entraînement (interpolation) & choisir noyau et $C$ sans toucher au test \\
+Référence & cellule + tendance + saisons & ce qu'on obtient sans GP \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{resultat}
+
+%=====================================================================
+\section{Petit échantillon : GP exact contre HiGP}
+
+\subsection{Protocole}
+\num{3000} cellules-semaines d'ajustement tirées au hasard ; deux jeux de test fixes de \num{1000} points (interpolation, prévision). GP exact écrit en PyTorch (Cholesky, float64),
+même paramétrisation que HiGP. Matérn 3/2, $C=0{,}002$, départ $\theta=(0,0,0)$, Adam (pas 0,1, 50 itérations). HiGP en mode dense (à cette taille), une fois avec ses réglages par défaut
+(\texttt{niter}=10 pas de Lanczos), une fois avec \texttt{niter}=50 ; prédictions avec 500 itérations de gradient conjugué au plus.
+
+\subsection{Résultats}
+\begin{center}\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+ & temps & $\ell$ (mi) & $f^2$ & $s$ & perte exacte & RMSE int. & RMSE prév. \\
+\midrule
+GP exact & \SI{80,1}{s} & 1,311 & 0,557 & 0,380 & 1,0603 & 1,291 & 1,170 \\
+HiGP défaut & \SI{6,6}{s} & 1,271 & 0,573 & 0,373 & 1,0606 & 1,291 & 1,172 \\
+HiGP \texttt{niter}=50 & \SI{16,2}{s} & 1,241 & 0,534 & 0,380 & 1,0604 & 1,291 & 1,171 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{figure}[H]
+\centering\includegraphics[width=0.6\linewidth]{pertes_exact_higp.png}
+\caption{Perte au fil des itérations d'Adam : GP exact et estimations de HiGP.}
+\end{figure}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Le solveur est exact} : à hyperparamètres identiques, moyennes à $2{,}1\times10^{-6}$ et écarts-types à $10^{-9}$ près.
+\item \textbf{L'optimisation aboutit au même endroit} : la perte exacte au point HiGP ne dépasse l'optimum que de 0,0001 à 0,0003 par point ; NLPD identiques au millième (0,984 en interpolation, 0,971 en prévision).
+\item \textbf{Les réglages par défaut suffisent ici}, contrairement au son : la matrice est bien conditionnée (bruit 40\,\% de la variance). À hyperparamètres exacts, l'erreur de la perte estimée vaut
+  $-2\times10^{-4}$ (\texttt{niter}=10), $6\times10^{-4}$ (20), $8\times10^{-4}$ (50) et $1\times10^{-4}$ (50 avec 50 vecteurs sondes), avec une dispersion négligeable.
+\item \textbf{HiGP est 5 à 12 fois plus rapide.}
+\item \textbf{Lecture des hyperparamètres} : $\ell=\SI{1,3}{mile}$ en espace, soit 650 semaines en temps avec $C=0{,}002$ ; bruit 0,38, proche des 40\,\% non corrélés mesurés en section~\ref{sec:correl}.
+\item À \num{3000} points, le GP ne bat pas encore la référence (sur ces échantillons : 1,291 contre 1,228 en interpolation, 1,170 contre 1,125 en prévision) : 10 semaines par cellule ne suffisent pas pour estimer 302 niveaux.
+\end{itemize}
+
+\subsection{Choix du noyau et de l'échelle du temps}\label{sec:choix}
+HiGP (\texttt{niter}=50) pour chaque couple (noyau, $C$) ; critère : NLPD d'interpolation.
+\begin{center}\small
+\begin{tabular}{@{}lrcccccc@{}}
+\toprule
+Noyau & $C$ & NLPD int. & RMSE int. & NLPD prév. & RMSE prév. & $\ell$ (mi) & $\ell/C$ (sem.) \\
+\midrule
+\textbf{Matérn 3/2} & \textbf{0,0005} & \textbf{0,9767} & 1,284 & 0,955 & 1,154 & 1,33 & 2651 \\
+Matérn 5/2 & 0,0005 & 0,9768 & 1,282 & 0,956 & 1,154 & 1,11 & 2222 \\
+RBF & 0,0005 & 0,9775 & 1,281 & 0,957 & 1,156 & 0,79 & 1576 \\
+Matérn 5/2 & 0,002 & 0,9833 & 1,290 & 0,970 & 1,170 & 1,04 & 518 \\
+Matérn 3/2 & 0,002 & 0,9840 & 1,291 & 0,971 & 1,170 & 1,27 & 633 \\
+RBF & 0,002 & 0,9858 & 1,291 & 0,978 & 1,177 & 0,80 & 398 \\
+Matérn 3/2 & 0,01 & 1,0289 & 1,351 & 1,060 & 1,247 & 1,81 & 181 \\
+Matérn 5/2 & 0,01 & 1,0301 & 1,352 & 1,065 & 1,256 & 1,37 & 137 \\
+RBF & 0,01 & 1,0359 & 1,358 & 1,082 & 1,276 & 1,04 & 104 \\
+Matérn 3/2 & 0,05 & 1,1090 & 1,459 & 1,191 & 1,398 & 2,20 & 44 \\
+Matérn 5/2 & 0,05 & 1,1117 & 1,462 & 1,196 & 1,403 & 2,13 & 43 \\
+RBF & 0,05 & 1,1206 & 1,475 & 1,204 & 1,415 & 2,01 & 40 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{L'échelle du temps compte bien plus que le noyau.} À noyau fixé, la NLPD d'interpolation passe de 0,98 à 1,11 quand $C$ va de 0,0005 à 0,05 ; à $C$ fixé, les noyaux sont à moins de 0,01.
+\item \textbf{Plus $C$ est petit, mieux c'est}, et le meilleur est au bord de la grille : la longueur de corrélation temporelle (2 650 semaines, 50 ans) dépasse largement la durée des données.
+  \textbf{Le GP préfère ignorer presque complètement le temps} : il apprend une carte spatiale lissée, autour de la tendance et des saisons. Descendre encore ne changerait plus grand-chose.
+\item Matérn 3/2 l'emporte de $10^{-4}$ : non significatif.
+\end{itemize}
+Retenu : \textbf{Matérn 3/2, $C=\SI{0,0005}{mile/semaine}$}.
+
+\begin{resultat}[Bilan de la section : exact contre HiGP]
+\begin{itemize}[itemsep=1pt]
+\item HiGP reproduit le GP exact ($2\times10^{-6}$), avec les mêmes hyperparamètres et les mêmes métriques, 5 à 12 fois plus vite.
+\item Sur ce jeu bien conditionné, l'estimation stochastique de $\log|\Kh|$ est fiable dès les réglages par défaut.
+\item Noyau peu important ; l'échelle du temps décide : $C$ minimal, structure spatiale persistante.
+\item À \num{3000} points, le GP ne bat pas la référence : il faut passer à l'échelle.
+\end{itemize}
+\end{resultat}
+
+%=====================================================================
+\section{Passage à l'échelle avec les matrices $\Hd$}
+
+\subsection{Hyperparamètres sur \num{20000} points}
+\begin{figure}[H]
+\centering\includegraphics[width=0.52\linewidth]{perte_h2_20k.png}
+\caption{Perte estimée pendant l'entraînement $\Hd$ sur \num{20000} points.}
+\end{figure}
+Mode $\Hd$ confirmé (\og kernel matrix form: H2 matrix \fg). 30 itérations d'Adam (pas 0,05, démarrage à chaud, \texttt{niter}=50) en \SI{939}{s}, soit \SI{31}{s} par itération.
+\textbf{Hyperparamètres retenus} : $\ell=\SI{1,12}{mile}$ (2 250 semaines en temps), $f^2=0{,}595$, $s=0{,}393$ ; $\theta$ bruts $(0{,}729;\ 0{,}150;\ -0{,}730)$.
+Contrairement à \emph{Precipitation}, le bruit ne baisse pas avec $n$ : c'est le bruit de Poisson d'une semaine à l'autre, qu'aucune quantité de données n'explique.
+
+\subsection{Coût d'une évaluation : $\Hd$ contre dense}
+\begin{figure}[H]
+\centering\includegraphics[width=0.6\linewidth]{cout_evaluation.png}
+\caption{Temps d'une évaluation perte + gradient (construction comprise), 4 cœurs, float64, \texttt{niter}=50.}
+\end{figure}
+\begin{center}\small
+\begin{tabular}{@{}rcc@{}}
+\toprule
+$n$ & $\Hd$ (s) & dense à la volée (s) \\
+\midrule
+\num{10000} & -- & 21,6 \\
+\num{20000} & 28,6 & 84,7 \\
+\num{50000} & 58,0 & ($\approx530$ extrapolé) \\
+\num{113613} & 114,2 & ($\approx2700$ extrapolé) \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{Dense : pente 1,97}, quadratique.
+\item \textbf{$\Hd$ : pente 0,77 puis 0,82}, sous-linéaire sur cette plage : une partie du coût (arbre, préconditionneur, itérations du gradient conjugué) dépend peu de $n$.
+\item Gain : $\times3$ à \num{20000} points ; $\approx\times24$ à \num{113613} points (dense extrapolé avec la pente 2). Une itération d'entraînement sur tout le jeu passerait de 45 min à 2 min.
+\end{itemize}
+
+\subsection{Plus de données, meilleures prédictions ?}
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{prediction_vs_n.png}
+\caption{RMSE d'interpolation, RMSE de prévision et temps de prédiction en fonction de $n$ (300 points de test par tâche). Pointillés : référence cellule + tendance + saisons sur les mêmes points.}
+\end{figure}
+\begin{center}\small
+\begin{tabular}{@{}rccccccc@{}}
+\toprule
+$n$ & RMSE int. & NLPD int. & RMSE prév. & NLPD prév. & temps (s, par tâche) & mémoire (Go) \\
+\midrule
+\num{3000} & 1,385 & 0,993 & 1,353 & 1,029 & 1,4 & 3,9 \\
+\num{10000} & 1,337 & 0,970 & 1,286 & 0,981 & 20 & 5,2 \\
+\num{20000} & 1,316 & 0,968 & 1,295 & 0,988 & 65 & 5,2 \\
+\num{50000} & 1,313 & 0,973 & 1,299 & 0,983 & 212 & 5,3 \\
+\num{113613} & 1,318 & 0,973 & 1,309 & 0,989 & 596 & 7,9 \\
+\midrule
+référence & 1,311 & -- & 1,351 & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=2pt]
+\item Le GP s'améliore nettement \textbf{jusqu'à $\approx\num{20000}$ points}, puis plafonne (variations de $\pm0{,}01$, dans l'incertitude d'un échantillon de 300 points).
+  Avec \num{20000} points, chaque cellule a déjà $\approx65$ semaines observées : son niveau est bien estimé.
+\item \textbf{En prévision, le GP bat la référence} dès \num{10000} points ($-3$ à $-5\,\%$). En interpolation, jeu égal.
+\item \textbf{Prédiction} : coût $\propto n^{1,1}$ à $n^{1,5}$ ; \SI{600}{s} pour 300 points à \num{113613} points ; pic mémoire \SI{7,9}{Go}, bien en dessous des $>\SI{14}{Go}$ observés à \num{100000} points sur \emph{Precipitation}.
+\end{itemize}
+
+\subsection{Prévision à l'échelle de la ville}
+\begin{figure}[H]
+\centering\includegraphics[width=0.85\linewidth]{cartes_prevision.png}
+\caption{Moyenne sur 8 semaines de test (horizons 1, 2, 13, 26, 52, 78, 100 et 104 semaines) : observé, GP, référence.}
+\end{figure}
+\begin{center}\small
+\begin{tabular}{@{}lcccccccc|c@{}}
+\toprule
+horizon (sem.) & 1 & 2 & 13 & 26 & 52 & 78 & 100 & 104 & total \\
+\midrule
+RMSE GP & 1,052 & 1,016 & 1,158 & 1,273 & 1,034 & 1,215 & 1,010 & 1,155 & \textbf{1,118} \\
+RMSE référence & 1,118 & 1,052 & 1,200 & 1,296 & 1,109 & 1,255 & 1,021 & 1,337 & 1,179 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Lecture.} Sur les 2 416 cellules-semaines (toutes les cellules, 8 semaines), le \textbf{GP fait mieux à chaque horizon}, $-5\,\%$ au total. Les cartes montrent pourquoi :
+la référence \textbf{surestime les foyers} du \emph{South Side}. La baisse de la criminalité est multiplicative (elle touche surtout les cellules chaudes), alors que la tendance de la référence est additive en $z$.
+Le GP, qui lisse les cellules entre voisines, donne une carte plus proche de l'observé. Le prix : \SI{4832}{s} (80 min) pour ces prédictions, en 8 paquets de 302 points, car l'écart-type coûte un système par point.
+
+\begin{resultat}[Bilan du passage à l'échelle]
+\begin{itemize}[itemsep=1pt]
+\item Entraînement $\Hd$ : \SI{31}{s} par itération à \num{20000} points ; évaluation à \num{113613} points en \SI{114}{s}, $\approx24$ fois moins que le dense.
+\item Prédiction en $\Hd$ sur tout l'ajustement : faisable (\SI{7,9}{Go}), mais lente ($\approx\SI{2}{s}$ par point de test).
+\item Le GP bat la référence de $\approx5\,\%$ en prévision et plafonne dès \num{20000} points.
+\end{itemize}
+\end{resultat}
+
+%=====================================================================
+\section{Conclusions}
+
+\begin{resultat}[Ce que l'on peut affirmer]
+\begin{enumerate}[leftmargin=*,itemsep=2pt]
+\item \textbf{Utiliser un GP : oui}, par approximation (Anscombe), car les comptages sont presque poissonniens. Le vrai modèle (Cox log-gaussien, Laplace) n'est pas dans HiGP.
+\item \textbf{Utiliser les $\Hd$ : oui.} C'est le cas d'école : $d=3$, $n>\num{100000}$, pas d'alternative exacte. Gain $\approx\times24$ par évaluation.
+\item \textbf{GP exact contre HiGP} : identiques sur \num{3000} points, à $2\times10^{-6}$ près ; HiGP 5 à 12 fois plus rapide ; les réglages par défaut suffisent.
+\item \textbf{Hyperparamètres} : Matérn 3/2, $C=\SI{0,0005}{mile/semaine}$, $\ell=\SI{1,12}{mile}$ ($\approx2250$ semaines), $f^2=0{,}59$, $s=0{,}39$.
+\item \textbf{Apport} : $-5\,\%$ de RMSE en prévision contre une référence additive forte, jeu égal en interpolation, plateau dès \num{20000} points. Le GP apprend surtout une carte spatiale lissée.
+\end{enumerate}
+\end{resultat}
+
+\paragraph{Limites.}
+\begin{itemize}[itemsep=1pt]
+\item Approximation gaussienne des comptages ; les cellules presque vides sont mal décrites.
+\item Le meilleur $C$ est au bord de la grille testée ; la tendance et la saison sont fixées à la main, additives en $z$.
+\item Une seule graine ; 300 à \num{1000} points de test par évaluation (sauf la section 6.4) : les écarts de 0,01 ne sont pas significatifs.
+\item Pas de comparaison chiffrée avec l'article : la métrique des auteurs (RMSE sur tout le test, avec leur modèle) n'est pas stockée dans le fichier.
+\end{itemize}
+
+\paragraph{Pistes.}
+\begin{enumerate}[itemsep=1pt]
+\item Mettre la tendance sur l'échelle log (multiplicative), ou un effet de tendance par cellule, et voir si le GP garde son avance.
+\item Tester $C$ encore plus petit, ou $C=0$ (GP purement spatial avec effet temporel dans la moyenne).
+\item Comparer à un vrai processus de Cox log-gaussien (GPyTorch, Laplace ou variationnel) sur les mêmes cellules.
+\end{enumerate}
+
+\appendix
+\section{Reproduire les résultats}
+\begin{enumerate}[itemsep=1pt]
+\item \texttt{docker compose up --build}, puis \url{http://127.0.0.1:8888}.
+\item Exécuter \texttt{03\_higp\_chicago.ipynb} dans l'ordre (données téléchargées et vérifiées automatiquement).
+\item Durée sur 4 cœurs : environ 2 h 20, dont 80 min pour la section 6.4 et 40 min pour la section 6.3. Pour aller plus vite, réduire \texttt{sem\_vues} en 6.4.
+\item Les choix des sections 5 et 6 sont sauvegardés dans \texttt{data/chicago\_params\_section5.json} et \texttt{section6.json}.
+\end{enumerate}
+
+\section*{Références}
+\begin{itemize}[itemsep=1pt]
+\item K.~Dong, D.~Eriksson, H.~Nickisch, D.~Bindel, A.~G.~Wilson, \og Scalable log determinants for Gaussian process kernel learning \fg, NeurIPS 2017. Données et scripts : dépôt \texttt{kd383/GPML\_SLD}.
+\item H.~Huang, T.~Xu, Y.~Xi, E.~Chow, \og HiGP: A high-performance Python package for Gaussian Process \fg, arXiv:2503.02259, 2025.
+\item H.~Huang, X.~Xing, E.~Chow, \og H2Pack: High-performance $\Hd$ matrix package for kernel matrices using the proxy point method \fg, \emph{ACM Trans. Math. Softw.}, 2020.
+\item F.~J.~Anscombe, \og The transformation of Poisson, binomial and negative-binomial data \fg, \emph{Biometrika}, 1948.
+\end{itemize}
+\end{document}
