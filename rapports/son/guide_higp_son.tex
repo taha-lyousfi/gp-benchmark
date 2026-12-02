@@ -1,0 +1,1426 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{xcolor}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{fvextra}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\sisetup{output-decimal-marker={,},group-separator={\,},group-minimum-digits=4}
+\DeclareUnicodeCharacter{00B2}{\textsuperscript{2}}
+\DeclareUnicodeCharacter{00D7}{\texttimes}
+\DeclareUnicodeCharacter{03B8}{\ensuremath{\theta}}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}
+\fvset{fontsize=\footnotesize,breaklines=true,breakanywhere=true}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newtcolorbox{resultat}[1][]{colback=green!5,colframe=green!40!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{attention}[1][]{colback=orange!6,colframe=orange!70!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{intuition}[1][]{colback=blue!4,colframe=blue!45!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{critique}[1][]{colback=red!3,colframe=red!55!black,fonttitle=\bfseries,title={#1},breakable}
+\newtcolorbox{codebox}{colback=gray!6,colframe=gray!50,boxrule=0.4pt,left=2pt,right=2pt,top=1pt,bottom=1pt,breakable,title={Code du notebook},fonttitle=\footnotesize\bfseries,coltitle=black,colbacktitle=gray!20}
+\newtcolorbox{sortie}{colback=white,colframe=gray!40,boxrule=0.3pt,left=2pt,right=2pt,top=1pt,bottom=1pt,breakable,title={Sortie obtenue},fonttitle=\footnotesize\bfseries,coltitle=black,colbacktitle=gray!10}
+\newcommand{\N}{\mathcal{N}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\x}{\bm{x}}
+\newcommand{\y}{\bm{y}}
+\newcommand{\X}{\bm{X}}
+\newcommand{\I}{\bm{I}}
+\newcommand{\Kh}{\widehat{\bm{K}}}
+\newcommand{\Oc}{\mathcal{O}}
+\newcommand{\Hd}{\mathcal{H}^2}
+\setlength{\parskip}{3pt}
+
+\graphicspath{{figures/}}
+\title{\textbf{Guide approfondi : le jeu \emph{Natural sound}}\\[0.3em]
+\large Ce que fait chaque étape du notebook, pourquoi, ce qu'on en tire, et tout ce qu'on peut lui reprocher}
+\author{Projet \og benchmark h-matrices \fg{} -- compagnon du notebook \texttt{02\_higp\_son.ipynb}}
+\date{2 décembre 2026}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce guide sert à \emph{maîtriser} le jeu \emph{Natural sound} et le notebook qui l'étudie. Il ne remplace pas le rapport de résultats (\texttt{rapport\_higp\_son.pdf}) : il explique.
+La partie I décrit le jeu et la tâche. La partie II explique, à partir de zéro et appliqués à ce signal, les outils utilisés : le processus gaussien, les noyaux, la machinerie interne de HiGP
+(gradient conjugué, préconditionneur AFN, quadrature de Lanczos, matrices $\Hd$) et le filtre de Kalman, qui sert d'arbitre. La partie III reprend le notebook \textbf{cellule par cellule} :
+le code exact, la sortie obtenue, ce que fait chaque ligne importante, pourquoi ce choix, et quelles autres options existaient. La partie IV rassemble les critiques : des données, du modèle,
+du protocole, de HiGP et de mes propres choix. La partie V propose des questions pour vérifier qu'on a compris, avec leurs réponses.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\part{Comprendre le jeu}
+
+\section{Ce qu'est ce jeu}
+
+\subsection{Les données}
+Un enregistrement sonore numérique est une suite de nombres : à intervalles réguliers (la \emph{fréquence d'échantillonnage}, par exemple \num{44100} fois par seconde pour un CD),
+le micro mesure la pression de l'air, et on obtient une \emph{amplitude}. Le jeu contient \textbf{\num{60000} amplitudes consécutives} : c'est une \emph{forme d'onde}.
+La fréquence d'échantillonnage n'est pas donnée dans le fichier : à \SI{44,1}{kHz}, \num{60000} échantillons feraient \SI{1,4}{s} de son ; à \SI{16}{kHz}, \SI{3,75}{s}.
+On ne sait pas non plus ce que contient l'enregistrement. Les bouffées séparées de silences (figure~\ref{fig:signal}) font penser à de la parole ou à des notes.
+
+\subsection{La tâche}
+Dong et al.\ ont retiré \textbf{691 échantillons}, regroupés en \textbf{56 trous} de 12 échantillons environ, et demandent de les \emph{reconstruire} à partir des \num{59309} autres.
+C'est un problème réel de traitement du son : réparer des \og clics \fg{}, des pertes de paquets dans une transmission, des échantillons saturés.
+
+\subsection{D'où il vient, et pourquoi c'est un benchmark}
+Le jeu vient de l'article de Dong, Eriksson, Nickisch, Bindel et Wilson (NeurIPS 2017), section 5.1, qui teste des méthodes rapides de calcul du $\log$-déterminant.
+Il est intéressant pour eux parce que :
+\begin{itemize}[itemsep=1pt]
+\item $n$ est grand (\num{59309}) : un GP exact par Cholesky demanderait \SI{28}{Go} de mémoire ;
+\item les entrées sont sur une \textbf{grille régulière} en dimension 1 : c'est le terrain idéal des méthodes \og sur grille \fg{} (SKI, structure de Toeplitz) qu'ils défendent ;
+\item ils peuvent y comparer leurs estimateurs (Lanczos, Tchebychev) à FITC (une méthode à points d'induction).
+\end{itemize}
+Leurs meilleurs résultats, stockés dans le fichier, sont une SMAE de \textbf{0,201 (SKI)} et \textbf{0,229 (FITC)}.
+
+\subsection{Ce qu'on cherchait à savoir dans ce projet}
+Trois questions, dans l'ordre :
+\begin{enumerate}[itemsep=1pt]
+\item Un GP est-il un bon modèle pour ce signal ?
+\item HiGP, et ses matrices $\Hd$, permettent-ils de l'utiliser à pleine taille ?
+\item Les résultats de HiGP sont-ils \emph{justes}, c'est-à-dire égaux à ceux d'un GP exact ?
+\end{enumerate}
+La troisième question est la plus importante, et c'est sur elle que ce jeu apporte quelque chose de neuf par rapport à \emph{Precipitation}.
+
+%=====================================================================
+\part{Les outils, expliqués pour ce jeu}
+
+\section{Le processus gaussien appliqué à un signal}
+
+\subsection{L'idée}
+On suppose que le son est une fonction inconnue $g(t)$ du temps, et que l'on observe $y_i = g(t_i) + \varepsilon_i$, avec $\varepsilon_i$ un petit bruit gaussien de variance $s$
+(bruit du micro, quantification). Un GP est une \emph{loi de probabilité sur les fonctions} : avant de voir les données, on dit \og $g$ est une fonction aléatoire dont deux valeurs
+$g(t)$ et $g(t')$ ont la covariance $f^2\kappa(|t-t'|)$ \fg{}. Le \textbf{noyau} $\kappa$ dit à quel point deux instants proches se ressemblent.
+
+\subsection{Les trois hyperparamètres, en langage de son}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l Y Y@{}}
+\toprule
+\textbf{Paramètre} & \textbf{Sens mathématique} & \textbf{Sens pour le son} \\
+\midrule
+$\ell$ & longueur de corrélation & nombre d'échantillons sur lequel l'onde \og se souvient \fg{} d'elle-même ; lié à la fréquence dominante (plus le son est aigu, plus $\ell$ est court) \\
+$f^2$ & variance du signal & volume typique du son \\
+$s$ & variance du bruit & bruit de fond, souffle, quantification ; ce que le GP renonce à expliquer \\
+\bottomrule
+\end{tabularx}
+\end{center}
+Le rapport $f^2/s$ est le \textbf{rapport signal sur bruit}. Pour un son enregistré proprement, il est grand (les auteurs utilisaient $s\approx4\,\%$ de la variance ; notre optimum exact donne 2\,\%).
+C'est ce qui rend ce jeu difficile pour HiGP, comme on va le voir.
+
+\subsection{Combler un trou : ce que fait la prédiction}
+Pour un instant $t_*$ dans un trou, la prédiction moyenne est
+\[ \mu_* = \bm k_*^\top \Kh^{-1}\y = \sum_i w_i\, y_i ,\]
+une \textbf{moyenne pondérée des échantillons connus}. Les poids $w_i$ sont presque nuls loin du trou : seuls comptent les échantillons à quelques $\ell$ de part et d'autre.
+L'incertitude $\sigma_*$ est petite au bord du trou (on connaît le voisin) et maximale au milieu. C'est exactement ce qu'on voit sur la figure~\ref{fig:trous} (bande bleue).
+
+\begin{intuition}[Pourquoi un GP fait mieux qu'une interpolation linéaire]
+L'interpolation linéaire n'utilise que les deux voisins immédiats du trou. Le GP utilise les $\approx2\ell$ échantillons de chaque côté : il \og voit \fg{} la pente et la courbure de l'onde à l'entrée
+et à la sortie du trou, et les prolonge de façon cohérente. Sur ce jeu, cela fait passer la SMAE de 0,37 à 0,23.
+\end{intuition}
+
+\section{Les noyaux, et ce qu'ils ne savent pas faire}
+
+\subsection{Les trois noyaux de HiGP}
+Avec $r=|t-t'|$ :
+\[
+\text{RBF } e^{-r^2/(2\ell^2)},\qquad
+\text{Matérn 5/2 } \Big(1+\tfrac{\sqrt5 r}{\ell}+\tfrac{5r^2}{3\ell^2}\Big)e^{-\sqrt5 r/\ell},\qquad
+\text{Matérn 3/2 } \Big(1+\tfrac{\sqrt3 r}{\ell}\Big)e^{-\sqrt3 r/\ell}.
+\]
+Ils diffèrent par la \textbf{régularité} des fonctions qu'ils engendrent : RBF donne des fonctions infiniment dérivables, Matérn 5/2 deux fois, Matérn 3/2 une fois. Une onde sonore
+échantillonnée finement est très lisse : on s'attend à ce que RBF gagne. C'est ce qu'on observe (section~\ref{sec:choixnoyau}).
+
+\subsection{Le vrai défaut : ils sont tous positifs}
+Ces trois fonctions sont \textbf{positives et décroissantes} : elles disent \og plus deux instants sont proches, plus ils se ressemblent, et au-delà de quelques $\ell$ ils sont indépendants \fg{}.
+Or un son \textbf{oscille} : une demi-période plus loin, l'onde a la valeur \emph{opposée} (corrélation négative, $-0{,}41$ mesurée à 23 échantillons). Aucun des trois noyaux ne peut le dire.
+
+Le même défaut vu en fréquences (théorème de Bochner) : un noyau stationnaire est la transformée de Fourier d'une densité spectrale. RBF et Matérn ont une densité centrée en 0 et décroissante :
+ils disent \og le signal contient surtout des basses fréquences \fg{}. Un son voisé a au contraire un spectre fait de \textbf{raies} (fondamentale, harmoniques). Le bon noyau serait un
+\emph{spectral mixture} (Wilson et Adams, 2013), qui place des bosses gaussiennes dans le spectre ; HiGP ne le propose pas.
+
+\begin{intuition}[Pourquoi ça marche quand même]
+Les trous font 12 échantillons, alors que la corrélation reste positive jusqu'à 14 échantillons. À l'intérieur d'un trou, on n'a jamais besoin de la partie négative de la corrélation :
+un noyau positif suffit. Si les trous faisaient 50 échantillons, les noyaux de HiGP échoueraient (ils prédiraient une onde qui s'aplatit vers 0 au milieu du trou), alors qu'un noyau oscillant
+prolongerait l'oscillation.
+\end{intuition}
+
+\subsection{La stationnarité}
+Les trois noyaux sont \textbf{stationnaires} : $f^2$ est le même partout. Or l'écart-type local du son varie d'un facteur 170 entre les silences et les bouffées (section~\ref{sec:stationnarite}).
+Le GP doit choisir un seul $f^2$ (et un seul $s$, un seul $\ell$) pour tout le signal. Conséquences : dans les silences, il est trop prudent (bande d'incertitude trop large) ;
+dans les bouffées, trop confiant ; et les hyperparamètres appris dépendent fortement du \emph{morceau} de signal sur lequel on les apprend. On le constatera : sur le morceau de la section 5,
+$s\approx0{,}0066$ ; sur le signal entier, $s=0{,}035$.
+
+\section{Comment HiGP calcule, et pourquoi c'est fragile ici}\label{sec:machinerie}
+
+\subsection{Les trois calculs d'un GP}
+Pour entraîner un GP, il faut, à chaque itération, la perte (log-vraisemblance marginale négative)
+\[ \text{NLL}(\theta) = \tfrac12\,\y^\top\Kh^{-1}\y + \tfrac12\log|\Kh| + \tfrac n2\log2\pi, \qquad \Kh = f^2\kappa(\X,\X)+s\I, \]
+et ses dérivées, qui font intervenir des traces $\operatorname{tr}(\Kh^{-1}\partial\Kh/\partial\theta)$. Le GP exact factorise $\Kh=LL^\top$ (Cholesky, $\Oc(n^3)$) et tout en découle.
+HiGP ne factorise jamais $\Kh$ : il n'en utilise que des \textbf{produits matrice-vecteur} $\Kh\bm v$, et remplace chaque calcul par une méthode itérative :
+
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l l Y@{}}
+\toprule
+\textbf{Quantité} & \textbf{Méthode de HiGP} & \textbf{Réglage} \\
+\midrule
+$\Kh^{-1}\y$ & gradient conjugué préconditionné (PCG) & tolérance $10^{-6}$ ; itérations max. : \texttt{niter} de \texttt{gpr\_prediction} (50 par défaut) \\
+$\log|\Kh|$ & quadrature de Lanczos stochastique (SLQ) & \texttt{niter} de \texttt{setup} (10 pas), \texttt{nvec} (10 vecteurs sondes) \\
+traces des dérivées & estimateur de Hutchinson (mêmes vecteurs sondes) & \texttt{nvec} \\
+préconditionneur & AFN (Nyström adaptatif factorisé) & \texttt{afn\_rank} (50) \\
+produit $\Kh\bm v$ & $\Hd$ si $d\le3$ et $n\ge\num{20000}$, sinon dense & \texttt{mvtype} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Le gradient conjugué et le conditionnement}
+Le gradient conjugué résout $\Kh\bm\alpha=\y$ en construisant pas à pas une meilleure approximation. Le nombre de pas nécessaires croît comme $\sqrt{\kappa(\Kh)}$, où
+$\kappa(\Kh)=\lambda_{\max}/\lambda_{\min}$ est le \textbf{conditionnement}. Ici :
+\begin{itemize}[itemsep=1pt]
+\item $\lambda_{\min}\approx s$ (le bruit est le \og plancher \fg{} des valeurs propres) ;
+\item $\lambda_{\max}\approx f^2\times$ (nombre d'échantillons fortement corrélés entre eux) $\approx f^2\times$ quelques $\ell$.
+\end{itemize}
+À l'optimum exact ($f^2=1{,}84$, $\ell=16{,}5$ échantillons, $s=0{,}035$), $\kappa$ est de l'ordre de $1{,}84\times40/0{,}035\approx2\times10^3$.
+Au point trouvé par HiGP ($f^2=9{,}2$, $\ell=35$, $s=0{,}0012$), $\kappa\approx9{,}2\times90/0{,}0012\approx7\times10^5$ : \textbf{350 fois plus}, et $\sqrt\kappa$ passe de $\approx45$ à $\approx830$.
+Le préconditionneur AFN de rang 50 réduit $\kappa$, mais pas assez pour que 50, ni même 500 itérations suffisent. Sur \emph{Precipitation} et \emph{Chicago}, le bruit valait 35 à 40\,\% de la variance :
+$\kappa$ était petit et tout convergeait en quelques dizaines d'itérations.
+
+\subsection{La quadrature de Lanczos et le biais vers les petits bruits}
+SLQ estime $\log|\Kh|=\operatorname{tr}(\log\Kh)$ en tirant des vecteurs aléatoires $\bm z$ et en approchant $\bm z^\top\log(\Kh)\bm z$ par $m$ pas de l'algorithme de Lanczos (une quadrature de Gauss
+à $m$ points sur le spectre de $\Kh$). Avec $m=10$ points de quadrature, on approche une fonction ($\log\lambda$) sur un intervalle $[\lambda_{\min},\lambda_{\max}]$. Quand cet intervalle s'étend sur
+5 ou 6 ordres de grandeur, 10 points ne suffisent plus : les petites valeurs propres, nombreuses et proches de $s$, sont mal représentées, et $\log|\Kh|$ est \textbf{sous-estimé}.
+Or une perte sous-estimée paraît meilleure. Plus $s$ est petit, plus la sous-estimation est forte : \textbf{l'optimiseur est attiré vers les petits bruits}, ce qui augmente le conditionnement,
+ce qui aggrave le biais. C'est le cercle vicieux observé dans le notebook (sections~\ref{sec:defaut} et \ref{sec:diag61}).
+
+\subsection{Les matrices $\Hd$}
+Le produit $\Kh\bm v$ coûte $\Oc(n^2)$ en dense. HiGP (via H2Pack) range les points dans un arbre (en 1D : des intervalles coupés en deux récursivement), garde en plein les blocs de points voisins,
+et compresse les blocs de points éloignés en produits de faible rang. Le produit coûte alors $\Oc(n)$. En 1D, c'est particulièrement efficace : deux intervalles éloignés de plus de quelques $\ell$
+ont un bloc de covariance quasi nul, de rang très faible. \textbf{Important} : les $\Hd$ ne changent rien au conditionnement. Si le gradient conjugué ne converge pas en dense, il ne convergera
+pas en $\Hd$ non plus. Les problèmes de ce jeu ne viennent pas des matrices hiérarchiques.
+
+\section{Le filtre de Kalman : pourquoi il apparaît, et ce qu'il est}\label{sec:kalman}
+
+\begin{attention}[À retenir d'abord]
+Le filtre de Kalman \textbf{ne fait pas partie de HiGP} et n'est pas la méthode étudiée. Il sert uniquement d'\textbf{arbitre} : il calcule le GP \emph{exact} sur les \num{59309} points,
+ce qui permet de vérifier si HiGP donne la bonne réponse à pleine taille.
+\end{attention}
+
+\subsection{Le problème qu'il résout}
+Pour juger HiGP, il faut la vraie réponse. Sur \emph{Precipitation}, on ne pouvait l'avoir que sur \num{3000} points (Cholesky), et on supposait que HiGP restait juste à \num{500000} points.
+Ici, on peut faire mieux : en dimension 1, et pour les noyaux de Matérn, il existe une façon \emph{exacte} et très rapide de calculer le GP.
+
+\subsection{L'idée, sans équations}
+Un GP Matérn 5/2 en 1D est exactement le signal produit par un petit système dynamique aléatoire : imaginez un point qui se déplace, dont on suit trois nombres à chaque instant, la
+\textbf{position} $g(t)$, la \textbf{vitesse} $g'(t)$ et l'\textbf{accélération} $g''(t)$. Entre deux échantillons, ces trois nombres évoluent selon une règle linéaire fixe, plus un petit choc aléatoire.
+Point crucial : connaître ces trois nombres à l'instant $t$ suffit à décrire le futur ; le passé n'apporte rien de plus (propriété de \textbf{Markov}).
+
+On peut alors parcourir le signal \textbf{de gauche à droite} en tenant à jour une estimation de ces trois nombres (le \emph{filtre}), puis \textbf{de droite à gauche} pour intégrer l'information
+du futur (le \emph{lissage}). Chaque pas coûte quelques opérations sur des matrices $3\times3$ : le tout coûte $\Oc(n)$, soit \SI{0,07}{s} pour \num{59309} points. Et le résultat est
+\textbf{exactement} celui du GP : même vraisemblance, mêmes prédictions (vérifié à $3\times10^{-6}$ près contre Cholesky en section~\ref{sec:verifkalman}).
+
+\subsection{L'idée, avec équations}
+Avec $\lambda=\sqrt5/\ell$, l'état $\mathbf z=(g,g',g'')$ obéit à l'équation différentielle stochastique $\mathrm d\mathbf z=\mathbf F\mathbf z\,\mathrm dt+\mathbf L\,\mathrm d\beta$, avec
+\[ \mathbf F=\begin{pmatrix}0&1&0\\0&0&1\\-\lambda^3&-3\lambda^2&-3\lambda\end{pmatrix}. \]
+Entre deux instants séparés de $\Delta t$ : $\mathbf z_{k+1}=\mathbf A\mathbf z_k+\mathbf q_k$, avec $\mathbf A=e^{\mathbf F\Delta t}$ et $\mathbf q_k\sim\N(\mathbf 0,\mathbf P_\infty-\mathbf A\mathbf P_\infty\mathbf A^\top)$,
+où $\mathbf P_\infty$ est la covariance stationnaire de l'état. On observe $y_k = g(t_k)+\varepsilon_k$. Le filtre de Kalman calcule, pour chaque $k$, la loi de $y_k$ sachant $y_1,\dots,y_{k-1}$ ;
+la somme des $-\log$ de ces densités est \emph{exactement} la NLL du GP. Le lissage de Rauch-Tung-Striebel donne ensuite la loi de $g(t)$ en tout instant sachant \emph{toutes} les données :
+ce sont les prédictions du GP. Les échantillons de test sont simplement insérés dans la suite comme des instants \og sans observation \fg{}. (Hartikainen et Särkkä, 2010.)
+
+\subsection{Ses limites}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Seulement en dimension 1} (le temps) : il faut un ordre gauche-droite. En 2D ou 3D (\emph{Precipitation}, \emph{Chicago}), il ne s'applique pas directement.
+\item \textbf{Seulement pour certains noyaux} : Matérn $\nu=1/2,3/2,5/2$ (et sommes, produits, noyaux périodiques approchés). \textbf{Pas pour RBF}, qui correspondrait à un état de dimension infinie.
+  C'est pourquoi la section 6 du notebook utilise Matérn 5/2 alors que RBF est meilleur.
+\end{itemize}
+
+\subsection{Ce que ça change pour la conclusion}
+Le filtre de Kalman montre que, \textbf{pour ce jeu}, les $\Hd$ ne sont pas le bon outil : une méthode spécialisée à la dimension 1 est exacte et 75 fois plus rapide. C'est une remarque
+de fond sur le choix d'une méthode : les matrices hiérarchiques sont générales (n'importe quel noyau, $d\le3$, points irréguliers) ; quand le problème a une structure plus forte, une méthode
+qui l'exploite gagne.
+
+%=====================================================================
+\part{Le notebook, cellule par cellule}
+
+Chaque encadré gris reproduit une cellule de code telle qu'elle est dans le notebook, suivie de sa sortie (les messages techniques de HiGP sont retirés). Le texte explique ensuite
+ce que fait la cellule, pourquoi, et ce qu'on aurait pu faire autrement.
+
+\section{Section 1 : l'environnement}
+\begin{codebox}
+\begin{Verbatim}
+import os, sys, platform, time, json, hashlib, urllib.request, resource
+from pathlib import Path
+
+import numpy as np
+import scipy, scipy.io
+from scipy.optimize import minimize
+import pandas as pd
+import matplotlib
+import matplotlib.pyplot as plt
+import torch
+import torch.nn.functional as F
+import numba
+import higp
+from importlib.metadata import version
+
+import kalman_matern as km   # GP exact en 1D par filtre de Kalman (fichier à côté du notebook)
+
+print(f"Python     {sys.version.split()[0]}")
+for pkg in ["numpy", "scipy", "pandas", "matplotlib", "torch", "numba", "higp"]:
+    print(f"{pkg:<10} {version(pkg)}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Python     3.12.3
+numpy      2.5.5
+scipy      1.18.1
+pandas     3.1.2
+matplotlib 3.11.2
+torch      2.15.0
+numba      0.68.1
+higp       2025.11.3
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Importe les bibliothèques et affiche leurs versions. Par rapport au notebook \emph{Precipitation}, trois ajouts : \texttt{scipy.io} (les données sont au format MATLAB),
+\texttt{numba} (compile la boucle du filtre de Kalman, sinon \num{59309} pas en Python pur prendraient plusieurs secondes par évaluation) et \texttt{kalman\_matern}, notre module (annexe~\ref{app:kalman}).
+
+\textbf{Pourquoi afficher les versions.} Un temps de calcul ou un résultat de HiGP n'a de sens qu'avec la version qui l'a produit ; les réglages par défaut, en particulier, peuvent changer d'une version à l'autre.
+
+\begin{codebox}
+\begin{Verbatim}
+print("Système    :", platform.system(), platform.machine())
+n_cores = os.cpu_count()
+print("Cœurs vus  :", n_cores)
+print("Mémoire    : %.1f Go" % (os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9))
+try:
+    print("AVX-2      :", "oui" if " avx2" in Path("/proc/cpuinfo").read_text() else "NON")
+except FileNotFoundError:
+    print("AVX-2      : impossible à vérifier (pas sous Linux)")
+assert platform.system() == "Linux" and platform.machine() == "x86_64", \
+    "HiGP n'est disponible que sous Linux x86_64 : lancer le notebook dans le conteneur Docker."
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Système    : Linux x86_64
+Cœurs vus  : 4
+Mémoire    : 16.9 Go
+AVX-2      : oui
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Vérifie qu'on est sous Linux x86\_64 (seule plateforme de HiGP), compte les cœurs (HiGP est multithreadé : les temps en dépendent directement), la mémoire et la présence d'AVX-2.
+\textbf{À noter} : les résultats ont été obtenus sur 4 cœurs ; dans le conteneur de ton Mac, 8 cœurs sont visibles, les temps seront plus courts mais les rapports entre méthodes devraient rester proches.
+
+\begin{codebox}
+\begin{Verbatim}
+SEED = 23
+rng = np.random.default_rng(SEED)
+torch.manual_seed(SEED)
+plt.rcParams.update({"figure.dpi": 110, "axes.grid": True, "grid.alpha": 0.3,
+                     "axes.spines.top": False, "axes.spines.right": False})
+# Les messages de HiGP (setup, PCG...) sont écrits par le code C++ : on les laisse, ils indiquent le mode choisi.
+\end{Verbatim}
+\end{codebox}
+\textbf{Pourquoi une graine.} Le découpage, les sous-échantillons et surtout les vecteurs sondes de HiGP sont aléatoires. Fixer la graine rend les résultats reproductibles. \textbf{Critique} :
+une seule graine ne dit rien de la variabilité. On verra (section~\ref{sec:defaut}) que les résultats de HiGP dépendent fortement du point de départ ; il faudrait répéter avec plusieurs graines.
+
+\section{Section 2 : les données}
+\begin{codebox}
+\begin{Verbatim}
+DATA_DIR = Path("data"); DATA_DIR.mkdir(exist_ok=True)
+COMMIT = "6978138720fa9a681b7768e4d0915800ca382295"
+URL = f"https://raw.githubusercontent.com/kd383/GPML_SLD/{COMMIT}/demo/sound/audio_data.mat"
+MAT_PATH = DATA_DIR / "audio_data.mat"
+SHA256_ATTENDU = "1c9aa6e6fed61de98e262787e9d37f84ff0cfcc27de8778f408de74eb5c0f0d9"
+
+if not MAT_PATH.exists():
+    print("Téléchargement (~1,2 Mo)...")
+    urllib.request.urlretrieve(URL, MAT_PATH)
+sha = hashlib.sha256(MAT_PATH.read_bytes()).hexdigest()
+print(f"{MAT_PATH} : {MAT_PATH.stat().st_size / 1e6:.2f} Mo, SHA-256 conforme : {sha == SHA256_ATTENDU}")
+assert sha == SHA256_ATTENDU
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+data/audio_data.mat : 1.17 Mo, SHA-256 conforme : True
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Télécharge \texttt{audio\_data.mat} depuis le dépôt des auteurs, à un \emph{commit} figé (même si les auteurs modifient le fichier, on récupère toujours la même version),
+puis vérifie l'empreinte SHA-256 : si un seul octet diffère, le notebook s'arrête.
+
+\begin{codebox}
+\begin{Verbatim}
+mat = scipy.io.loadmat(MAT_PATH)
+x_tr = mat["xtrain"].ravel().astype(float); y_tr = mat["ytrain"].ravel()
+x_te = mat["xtest"].ravel().astype(float);  y_te = mat["ytest"].ravel()
+
+assert len(np.intersect1d(x_tr, x_te)) == 0
+assert np.array_equal(np.sort(np.concatenate([x_tr, x_te])), np.arange(1, 60_001))
+assert np.all(np.diff(x_tr) > 0)            # déjà trié : indispensable pour le filtre de Kalman
+
+print(f"Entraînement : {len(x_tr):,} échantillons ; test : {len(x_te)}".replace(",", " "))
+print(f"Amplitude : min {y_tr.min():.3f}, max {y_tr.max():.3f}, moyenne {y_tr.mean():.1e}, écart-type {y_tr.std():.4f}")
+
+# Les trous : suites d'indices de test consécutifs
+trous = np.split(x_te, np.where(np.diff(x_te) > 1)[0] + 1)
+long_trous = np.array([len(t) for t in trous])
+print(f"{len(trous)} trous, longueurs : {pd.Series(long_trous).value_counts().sort_index().to_dict()}")
+
+h = mat["hypc"][0, 0]
+ell_a, sf_a = np.exp(h["cov"].ravel()); sn_a = np.exp(h["lik"].ravel()[0])
+print(f"Hyperparamètres stockés par les auteurs (RBF) : ell = {ell_a:.1f} échantillons, sf = {sf_a:.4f}, sn = {sn_a:.4f}")
+REF_AUTEURS = {"SKI (meilleure SMAE du fichier)": mat["smaeski"].min(),
+               "FITC (meilleure SMAE du fichier)": mat["smaefitc"].min()}
+print({k: round(float(v), 3) for k, v in REF_AUTEURS.items()})
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Entraînement : 59 309 échantillons ; test : 691
+Amplitude : min -0.249, max 0.220, moyenne 9.5e-06, écart-type 0.0406
+56 trous, longueurs : {12: 52, 15: 1, 17: 2, 18: 1}
+Hyperparamètres stockés par les auteurs (RBF) : ell = 10.0 échantillons, sf = 0.0714, sn = 0.0085
+{'SKI (meilleure SMAE du fichier)': 0.201, 'FITC (meilleure SMAE du fichier)': 0.229}
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait, ligne par ligne.}
+\begin{itemize}[itemsep=1pt]
+\item \texttt{loadmat} lit le fichier MATLAB en un dictionnaire. On en extrait les indices (\texttt{xtrain}, \texttt{xtest}) et les amplitudes (\texttt{ytrain}, \texttt{ytest}). \texttt{.ravel()} aplatit les
+  colonnes MATLAB ($n\times1$) en vecteurs.
+\item Les trois \texttt{assert} vérifient trois hypothèses : entraînement et test disjoints, les deux réunis donnent exactement 1 à \num{60000}, et les indices d'entraînement sont triés.
+  Le dernier point est indispensable au filtre de Kalman, qui parcourt le signal dans l'ordre.
+\item Les trous sont reconstitués en coupant la liste triée des indices de test là où deux indices consécutifs diffèrent de plus de 1 (\texttt{np.split} sur \texttt{np.diff > 1}).
+\item \texttt{hypc} contient les hyperparamètres de départ des auteurs, en échelle log (convention de GPML) : d'où \texttt{np.exp}.
+\end{itemize}
+\textbf{Ce qu'on apprend.} 52 trous de 12 échantillons et 4 plus longs (15 à 18 : des trous voisins qui se touchent). L'article annonçait \num{59306} points d'entraînement : c'est \num{59309}.
+Le bruit des auteurs, $\sigma_n=0{,}0085$ pour un écart-type du signal de 0,041, correspond à une variance de bruit de $(0{,}0085/0{,}041)^2\approx4\,\%$.
+
+\section{Section 3 : l'exploration}
+
+\subsection{Le signal}
+\begin{codebox}
+\begin{Verbatim}
+fig, axes = plt.subplots(2, 1, figsize=(13, 6))
+axes[0].plot(x_tr, y_tr, lw=0.3)
+axes[0].plot(x_te, y_te, ".", ms=2, c="tab:red", label="échantillons de test (trous)")
+axes[0].set_title("Les 60 000 échantillons"); axes[0].legend(loc="upper right")
+z0, z1 = 20_000, 20_600
+s = (x_tr >= z0) & (x_tr < z1); st = (x_te >= z0) & (x_te < z1)
+axes[1].plot(x_tr[s], y_tr[s], ".-", lw=0.6, ms=2, label="entraînement")
+axes[1].plot(x_te[st], y_te[st], "o", ms=3, c="tab:red", label="test")
+axes[1].set_title(f"Zoom sur les échantillons {z0} à {z1}"); axes[1].set_xlabel("indice de l'échantillon")
+axes[1].legend(loc="upper right")
+plt.tight_layout(); plt.show()
+\end{Verbatim}
+\end{codebox}
+\begin{figure}[H]
+\centering\includegraphics[width=0.95\linewidth]{signal.png}
+\caption{Le signal entier, les échantillons cachés en rouge, et un zoom sur 600 échantillons.}\label{fig:signal}
+\end{figure}
+\textbf{Lecture.} En haut : des bouffées d'amplitude jusqu'à 0,25, séparées de quasi-silences. En bas : à l'échelle de l'échantillon, une onde \textbf{très lisse} (chaque point est sur une
+courbe régulière, pas de \og grésillement \fg{}), \textbf{quasi périodique} (période d'environ 115 échantillons dans ce passage, forme qui se répète). Le trou visible (en rouge, vers 20\,210)
+couvre la descente d'un front : le combler revient à prolonger la pente.
+
+\subsection{La distribution}\label{sec:distrib}
+\begin{codebox}
+\begin{Verbatim}
+from scipy import stats
+fig, ax = plt.subplots(figsize=(7, 3.6))
+ax.hist(y_tr, bins=120, density=True, alpha=0.7, label="amplitude")
+g = np.linspace(y_tr.min(), y_tr.max(), 400)
+ax.plot(g, stats.norm.pdf(g, y_tr.mean(), y_tr.std()), "k--", label="gaussienne de même écart-type")
+ax.set_yscale("log"); ax.set_ylim(1e-2, None); ax.legend(); ax.set_title("Distribution de l'amplitude (échelle log)")
+plt.show()
+print(f"Asymétrie : {stats.skew(y_tr):.2f}   kurtosis en excès : {stats.kurtosis(y_tr):.2f}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Asymétrie : -0.10   kurtosis en excès : 5.86
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.55\linewidth]{distribution.png}
+\caption{Distribution de l'amplitude (échelle log) et gaussienne de même écart-type.}
+\end{figure}
+\textbf{Lecture.} Asymétrie nulle (le son oscille autour de 0), mais \textbf{kurtosis en excès de 5,9} : trop de valeurs proches de 0 et trop de valeurs extrêmes pour une gaussienne.
+\textbf{Interprétation} : ce n'est pas un bruit non gaussien, c'est un \textbf{mélange de régimes} de variances différentes (silences, bouffées). Un mélange de gaussiennes centrées de variances
+différentes a exactement cette forme \og pointue à queues lourdes \fg{}. Conséquence : localement, la vraisemblance gaussienne est raisonnable ; globalement, l'hypothèse de variance constante ne l'est pas.
+
+\subsection{La stationnarité}\label{sec:stationnarite}
+\begin{codebox}
+\begin{Verbatim}
+serie = pd.Series(y_tr, index=x_tr)
+ect_glissant = serie.rolling(500, center=True).std()
+fig, ax = plt.subplots(figsize=(13, 3))
+ax.plot(ect_glissant.index, ect_glissant.values)
+ax.set_title("Écart-type local (fenêtres de 500 échantillons)"); ax.set_xlabel("indice")
+plt.show()
+q = ect_glissant.dropna()
+print(f"Écart-type local : de {q.min():.4f} à {q.max():.4f} (rapport {q.max() / q.min():.0f})")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Écart-type local : de 0.0007 à 0.1149 (rapport 170)
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.9\linewidth]{ecart_type_local.png}
+\caption{Écart-type sur des fenêtres glissantes de 500 échantillons.}
+\end{figure}
+\textbf{Ce que ça fait.} \texttt{rolling(500).std()} calcule l'écart-type de chaque fenêtre de 500 échantillons centrée sur un point. \textbf{Lecture} : de 0,0007 à 0,115, soit un rapport de 170.
+C'est la confirmation chiffrée de la non-stationnarité. \textbf{Choix de la fenêtre} : 500 échantillons, c'est quelques périodes ; une fenêtre trop courte mesurerait l'oscillation elle-même,
+trop longue lisserait les bouffées.
+
+\subsection{Autocorrélation et spectre}
+\begin{codebox}
+\begin{Verbatim}
+y_plein = np.zeros(60_000); y_plein[(x_tr - 1).astype(int)] = y_tr
+yc = y_plein - y_plein.mean()
+fft = np.fft.rfft(yc, n=2 * len(yc))
+acf = np.fft.irfft(np.abs(fft) ** 2)[:201]; acf /= acf[0]
+
+freqs = np.fft.rfftfreq(len(yc))          # en cycles par échantillon
+psd = np.abs(np.fft.rfft(yc)) ** 2
+psd_lisse = pd.Series(psd).rolling(50, center=True).mean().values
+
+fig, axes = plt.subplots(1, 2, figsize=(13, 3.8))
+axes[0].plot(acf, ".-", ms=2); axes[0].axhline(0, c="k", lw=0.8)
+axes[0].set_xlabel("décalage k (échantillons)"); axes[0].set_title("Autocorrélation empirique")
+axes[1].semilogy(freqs[1:], psd_lisse[1:]); axes[1].set_xlim(0, 0.2)
+axes[1].set_xlabel("fréquence (cycles par échantillon)"); axes[1].set_title("Spectre (lissé)")
+plt.tight_layout(); plt.show()
+
+k0 = int(np.argmax(acf < 0)); kmin = int(np.argmin(acf[:100]))
+f_pic = freqs[1:][np.nanargmax(psd_lisse[1:])]
+print(f"Corrélation à 1, 5, 10 échantillons : {acf[1]:.3f}, {acf[5]:.3f}, {acf[10]:.3f}")
+print(f"Première annulation à k = {k0} ; minimum {acf[kmin]:.2f} à k = {kmin}")
+print(f"Pic du spectre : {f_pic:.4f} cycle/échantillon, soit une période d'environ {1 / f_pic:.0f} échantillons")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Corrélation à 1, 5, 10 échantillons : 0.964, 0.769, 0.317
+Première annulation à k = 14 ; minimum -0.41 à k = 23
+Pic du spectre : 0.0135 cycle/échantillon, soit une période d'environ 74 échantillons
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.95\linewidth]{acf_spectre.png}
+\caption{Autocorrélation empirique (jusqu'à 200 échantillons) et spectre lissé.}
+\end{figure}
+\textbf{Ce que ça fait.}
+\begin{itemize}[itemsep=1pt]
+\item On remet le signal sur sa grille complète de \num{60000} cases, en mettant 0 dans les trous (1,2\,\% des cases : biais négligeable).
+\item \textbf{Autocorrélation par FFT} : $\rho(k)$ se calcule comme la transformée inverse de $|\hat y|^2$ (théorème de Wiener-Khinchine). On complète par des zéros (\texttt{n=2*len}) pour éviter
+  que le signal \og boucle \fg{} sur lui-même.
+\item \textbf{Spectre} : $|\hat y(f)|^2$, lissé par une moyenne glissante de 50 fréquences (le périodogramme brut est très bruité).
+\end{itemize}
+\textbf{Lecture.} Corrélation 0,96 à 1 échantillon, 0,77 à 5, 0,32 à 10 : la portée est d'une dizaine d'échantillons, cohérente avec $\ell=10$ des auteurs. Annulation à 14, minimum $-0{,}41$ à 23 :
+l'oscillation. Pic spectral à 0,0135 cycle par échantillon (période 74). \textbf{Remarque} : la période du zoom (115) diffère du pic global (74) : la hauteur du son change au cours du temps.
+C'est une autre forme de non-stationnarité.
+
+\begin{resultat}[Bilan de l'exploration]
+Signal lisse, trous courts : favorable. Oscillation et spectre à raies : les noyaux de HiGP sont inadaptés, mais ça ne gêne pas pour 12 échantillons. Variance $\times170$ : non stationnaire.
+Bruit faible : matrice mal conditionnée, ce qui sera le vrai problème.
+\end{resultat}
+
+\section{Section 4 : prétraitement, métriques et références}
+\begin{codebox}
+\begin{Verbatim}
+U = 10.0
+Y_ECT = y_tr.std()
+X_tr = np.ascontiguousarray((x_tr / U)[None, :])     # 1 × n, format HiGP
+X_te = np.ascontiguousarray((x_te / U)[None, :])
+yz_tr = np.ascontiguousarray(y_tr / Y_ECT)
+yz_te = y_te / Y_ECT
+print(X_tr.shape, X_te.shape, f"variance de la cible : {yz_tr.var():.3f}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+(1, 59309) (1, 691) variance de la cible : 1.000
+\end{Verbatim}
+\end{sortie}
+\textbf{Les unités.} On divise l'indice par $U=10$. Ça ne change pas le modèle ($\ell$ est simplement exprimé en dizaines d'échantillons), mais HiGP initialise $\ell=\mathrm{softplus}(0)\approx0{,}69$ :
+avec $U=10$, ça fait 6,9 échantillons, le bon ordre de grandeur. Sans ça, HiGP partirait d'un $\ell$ de 0,69 échantillon et devrait parcourir un long chemin.
+
+\textbf{La cible.} Divisée par son écart-type (variance 1). Pas de centrage : la moyenne vaut $10^{-5}$. Pas de transformation non linéaire : la cible est symétrique.
+\textbf{Le format} : HiGP veut une matrice $d\times n$ (ici $1\times n$), contiguë en mémoire (\texttt{np.ascontiguousarray}), car le code C++ lit la mémoire directement.
+
+\begin{codebox}
+\begin{Verbatim}
+from scipy.interpolate import CubicSpline
+
+def metriques(mu, sd=None, y=y_te):
+    # mu, sd sur l'échelle réduite ; y en amplitude d'origine
+    mu_amp = mu * Y_ECT
+    smae = np.mean(np.abs(mu_amp - y)) / np.mean(np.abs(y))
+    rmse = np.sqrt(np.mean((mu_amp - y) ** 2))
+    out = dict(SMAE=smae, RMSE=rmse)
+    if sd is not None:
+        yz = y / Y_ECT
+        out["NLPD"] = np.mean(0.5 * np.log(2 * np.pi * sd**2) + 0.5 * (yz - mu) ** 2 / sd**2)
+    return out
+
+refs = {"zéro": metriques(0 * yz_te),
+        "interpolation linéaire": metriques(np.interp(x_te, x_tr, yz_tr)),
+        "spline cubique": metriques(CubicSpline(x_tr, yz_tr)(x_te))}
+for k, v in REF_AUTEURS.items():
+    refs[f"Dong et al. : {k}"] = dict(SMAE=float(v))
+pd.DataFrame(refs).T.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+                                                  SMAE    RMSE
+zéro                                            1.0000  0.0429
+interpolation linéaire                          0.3725  0.0154
+spline cubique                                  0.4575  0.0221
+Dong et al. : SKI (meilleure SMAE du fichier)   0.2014     NaN
+Dong et al. : FITC (meilleure SMAE du fichier)  0.2290     NaN
+\end{Verbatim}
+\end{sortie}
+\textbf{Les métriques.}
+\begin{itemize}[itemsep=1pt]
+\item \textbf{SMAE} : erreur absolue moyenne, divisée par celle du prédicteur \og toujours 0 \fg{}. C'est la métrique de l'article : on la garde pour comparer. 1 = inutile, 0 = parfait.
+\item \textbf{RMSE} en amplitude d'origine.
+\item \textbf{NLPD} sur la cible réduite : $\frac1m\sum_j\big[\frac12\log(2\pi\sigma_j^2)+\frac{(y_j-\mu_j)^2}{2\sigma_j^2}\big]$. Elle pénalise une prédiction fausse \emph{et} sûre d'elle.
+  C'est la seule des trois qui juge l'incertitude, donc ce qui distingue un GP d'une simple interpolation.
+\end{itemize}
+\textbf{Les références.} L'interpolation linéaire (\texttt{np.interp}) relie les deux voisins du trou ; la spline cubique (\texttt{CubicSpline}) passe une courbe de degré 3 par tous les points.
+\textbf{Lecture} : linéaire 0,373, spline 0,458. La spline est \emph{moins bonne} : sur 12 échantillons, elle extrapole les courbures des bords et dépasse. Le GP doit battre 0,373 pour être utile,
+et viser 0,20--0,23 (auteurs).
+
+\section{Section 5 : le petit morceau, GP exact contre HiGP}
+
+\subsection{Le choix du morceau}
+\begin{codebox}
+\begin{Verbatim}
+W0, W1 = 19_000, 23_500
+sw, swt = (x_tr >= W0) & (x_tr < W1), (x_te >= W0) & (x_te < W1)
+Xw, yw = np.ascontiguousarray(X_tr[:, sw]), np.ascontiguousarray(yz_tr[sw])
+Xwt, ywt = np.ascontiguousarray(X_te[:, swt]), y_te[swt]
+print(f"Morceau : {Xw.shape[1]} points d'entraînement, {Xwt.shape[1]} points de test ({swt.sum()} échantillons dans les trous)")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Morceau : 4447 points d'entraînement, 53 points de test (53 échantillons dans les trous)
+\end{Verbatim}
+\end{sortie}
+\textbf{Pourquoi un morceau contigu, et pas un tirage au hasard comme pour \emph{Precipitation}.} Tirer \num{4500} échantillons au hasard sur \num{60000} laisserait un échantillon sur 13 :
+avec $\ell\approx10$ à 20 échantillons, les points ne seraient presque plus corrélés entre eux, et on ne testerait plus le même problème. Un morceau contigu garde la densité d'origine.
+\textbf{Le prix} : seulement 53 échantillons de test (4 trous). Les métriques du morceau sont donc très bruitées, et le morceau n'est pas représentatif du signal entier (non-stationnarité).
+\textbf{Pourquoi \num{4500}} : le GP exact en PyTorch coûte $\Oc(n^3)$ par itération, plus la rétropropagation ; une première exécution sur \num{6000} points prenait 23 minutes pour un seul entraînement.
+
+\subsection{Le GP exact écrit à la main}
+\begin{codebox}
+\begin{Verbatim}
+NOYAUX_HIGP = {"rbf": higp.GaussianKernel, "matern32": higp.Matern32Kernel, "matern52": higp.Matern52Kernel}
+NU = {"matern32": 1.5, "matern52": 2.5}
+
+def noyau_torch(A, B, l, nom):
+    d2 = (A.T.pow(2).sum(1)[:, None] + B.T.pow(2).sum(1)[None, :] - 2 * A.T @ B).clamp_min(0)
+    if nom == "rbf":
+        return torch.exp(-d2 / (2 * l**2))
+    r = torch.sqrt(d2 + 1e-12) / l
+    if nom == "matern32":
+        return (1 + np.sqrt(3) * r) * torch.exp(-np.sqrt(3) * r)
+    return (1 + np.sqrt(5) * r + 5 / 3 * r**2) * torch.exp(-np.sqrt(5) * r)
+
+class GPExact:
+    def __init__(self, X, y, nom_noyau, theta0=(0.0, 0.0, 0.0)):
+        self.X = torch.tensor(X, dtype=torch.float64)
+        self.y = torch.tensor(y, dtype=torch.float64)
+        self.nom = nom_noyau
+        self.theta = torch.tensor(theta0, dtype=torch.float64, requires_grad=True)
+    def hyper(self):
+        return F.softplus(self.theta)
+    def _chol(self):
+        l, f, s = self.hyper()
+        n = self.X.shape[1]
+        K = f**2 * noyau_torch(self.X, self.X, l, self.nom) + s * torch.eye(n, dtype=torch.float64)
+        return torch.linalg.cholesky(K)
+    def perte(self):
+        L = self._chol()
+        alpha = torch.cholesky_solve(self.y[:, None], L)[:, 0]
+        n = self.y.shape[0]
+        return (0.5 * self.y @ alpha + torch.log(torch.diagonal(L)).sum() + 0.5 * n * np.log(2 * np.pi)) / n
+    @torch.no_grad()
+    def predire(self, Xt):
+        l, f, s = self.hyper()
+        L = self._chol()
+        Xt = torch.tensor(Xt, dtype=torch.float64)
+        Ks = f**2 * noyau_torch(self.X, Xt, l, self.nom)
+        mu = Ks.T @ torch.cholesky_solve(self.y[:, None], L)[:, 0]
+        v = torch.cholesky_solve(Ks, L)
+        var = f**2 + s - (Ks * v).sum(0)          # variance d'une nouvelle observation (bruit inclus, comme HiGP)
+        return mu.numpy(), torch.sqrt(var.clamp_min(1e-12)).numpy()
+
+def entrainer_exact(X, y, nom, theta0=(0.0, 0.0, -3.0), its=60, lr=0.1):
+    gp = GPExact(X, y, nom, theta0)
+    opt = torch.optim.Adam([gp.theta], lr=lr)
+    pertes = []
+    for _ in range(its):
+        opt.zero_grad(); loss = gp.perte(); loss.backward(); opt.step(); pertes.append(loss.item())
+    return gp, pertes
+
+def lisible(theta):
+    l, f, s = np.log1p(np.exp(np.asarray(theta, float)))
+    return dict(l_ech=l * U, f2=f**2, bruit_s=s)
+\end{Verbatim}
+\end{codebox}
+\textbf{Ce que ça fait.} C'est le même code que dans le notebook \emph{Precipitation}, avec \textbf{la même paramétrisation que HiGP}.
+\begin{itemize}[itemsep=1pt]
+\item \texttt{noyau\_torch} calcule la matrice des distances au carré par l'identité $\|a-b\|^2=\|a\|^2+\|b\|^2-2a^\top b$ (plus rapide qu'une double boucle), puis le noyau. Le \texttt{+1e-12} sous la racine
+  évite une dérivée infinie de $\sqrt{\cdot}$ en 0 (sur la diagonale), qui donnerait des \texttt{NaN} dans les gradients.
+\item \texttt{GPExact.hyper} applique softplus aux paramètres bruts $\theta$, comme HiGP : l'optimiseur travaille sur $\R$ sans jamais produire une variance négative.
+\item \texttt{perte} : Cholesky, puis $\Kh^{-1}\y$ par \texttt{cholesky\_solve}, et $\log|\Kh|=2\sum\log L_{ii}$. PyTorch calcule les gradients automatiquement.
+\item \texttt{predire} : moyenne et variance prédictives. La variance inclut le bruit $s$ (\texttt{f**2 + s - ...}), pour être comparable à HiGP, dont l'écart-type prédit inclut le bruit.
+\item \texttt{lisible} convertit $\theta$ en quantités parlantes : $\ell$ en échantillons, $f^2$, $s$.
+\end{itemize}
+
+\subsection{Entraîner le GP exact}
+\begin{codebox}
+\begin{Verbatim}
+NOYAU5, ITS5, LR = "matern52", 60, 0.1
+THETA0 = (0.0, 0.0, -3.0)
+
+t0 = time.perf_counter()
+gp_ex, pertes_ex = entrainer_exact(Xw, yw, NOYAU5, THETA0, ITS5, LR)
+t_ex = time.perf_counter() - t0
+mu_ex, sd_ex = gp_ex.predire(Xwt)
+theta_ex = gp_ex.theta.detach().numpy().copy()
+print(f"GP exact : {t_ex:.1f} s | {lisible(theta_ex)}")
+print("Test (morceau) :", {k: round(v, 4) for k, v in metriques(mu_ex, sd_ex, ywt).items()})
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+GP exact : 335.8 s | {'l_ech': np.float64(20.454321755983678), 'f2': np.float64(1.365792775897423), 'bruit_s':
+Test (morceau) : {'SMAE': np.float64(0.1229), 'RMSE': np.float64(0.0032), 'NLPD': np.float64(-0.8726)}
+\end{Verbatim}
+\end{sortie}
+\textbf{Le point de départ.} $\theta=(0;0;-3)$ : $\ell\approx6{,}9$ échantillons, $f\approx0{,}69$, $s=\mathrm{softplus}(-3)\approx0{,}049$. On ne part pas de $s\approx0{,}69$ (le défaut de HiGP),
+qui dirait \og 69\,\% du signal est du bruit \fg{} : pour un son propre, l'optimiseur devrait faire un très long trajet. \textbf{Critique} : ce choix favorise l'arrivée vers un petit bruit ;
+c'est légitime ici (le bruit est petit), mais ce n'est pas neutre.
+
+\textbf{Lecture.} 336 s pour 60 itérations. Optimum : $\ell=20{,}5$ échantillons, $f^2=1{,}37$, $s=0{,}0066$ (bruit de 0,5\,\% de la variance totale). SMAE 0,123 sur les 53 points du morceau.
+
+\subsection{HiGP avec ses réglages par défaut}\label{sec:defaut}
+\begin{codebox}
+\begin{Verbatim}
+def entrainer_higp(X, y, nom, theta0, its, lr, **reglages):
+    pb = higp.gprproblem.setup(data=X, label=y, kernel_type=NOYAUX_HIGP[nom], seed=SEED, **reglages)
+    mod = higp.GPRModel(pb, l=theta0[0], f=theta0[1], s=theta0[2], dtype=torch.float64)
+    t0 = time.perf_counter()
+    pertes, _ = higp.gpr_torch_minimize(mod, torch.optim.Adam(mod.parameters(), lr=lr), maxits=its)
+    return mod.get_params(), np.asarray(pertes), time.perf_counter() - t0
+
+theta_hi, pertes_hi, t_hi = entrainer_higp(Xw, yw, NOYAU5, THETA0, ITS5, LR)
+pred_hi = higp.gpr_prediction(data_train=Xw, label_train=yw, data_prediction=Xwt,
+                              kernel_type=NOYAUX_HIGP[NOYAU5], gp_params=theta_hi)
+print(f"HiGP (défaut) : {t_hi:.1f} s | {lisible(theta_hi)}")
+print("Test (morceau) :", {k: round(v, 4) for k, v in metriques(pred_hi.prediction_mean, pred_hi.prediction_stddev, ywt).items()})
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+HiGP (défaut) : 20.0 s | {'l_ech': np.float64(20.978894454179418), 'f2': np.float64(0.40096321956967695), 'bru
+Test (morceau) : {'SMAE': np.float64(1.0827), 'RMSE': np.float64(0.0302), 'NLPD': np.float64(4.5838)}
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} \texttt{entrainer\_higp} enchaîne les quatre appels de HiGP : \texttt{gprproblem.setup} (décrit le problème ; c'est là qu'on passe \texttt{niter}, \texttt{nvec}, \texttt{afn\_rank}),
+\texttt{GPRModel} (enveloppe PyTorch), Adam, \texttt{gpr\_torch\_minimize} (la boucle). Puis \texttt{gpr\_prediction}. \texttt{**reglages} permet de passer des réglages différents sans réécrire la fonction.
+
+\textbf{Lecture.} HiGP converge vers $s=0{,}0005$ (13 fois moins que l'exact) et $f^2=0{,}40$. SMAE 1,08 : \textbf{pire que prédire 0}. Il se passe quelque chose de grave.
+
+\begin{codebox}
+\begin{Verbatim}
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.plot(pertes_ex, label="GP exact")
+ax.plot(pertes_hi[1:], "--", label="HiGP, réglages par défaut (estimation)")
+ax.set_xlabel("itération d'Adam"); ax.set_ylabel("perte = NLL / n"); ax.legend()
+ax.set_title(f"Entraînement sur le morceau ({Xw.shape[1]} points, {NOYAU5})"); plt.show()
+
+gp_meme = GPExact(Xw, yw, NOYAU5, theta0=tuple(theta_hi))
+mu_m, sd_m = gp_meme.predire(Xwt)
+with torch.no_grad():
+    perte_exacte_au_point_higp = gp_meme.perte().item()
+print("θ bruts (l, f, s) : exact", np.round(theta_ex, 3), "| HiGP", np.round(theta_hi, 3))
+print(f"Perte exacte : à l'optimum exact {pertes_ex[-1]:.4f}, au point HiGP {perte_exacte_au_point_higp:.4f}, "
+      f"estimée par HiGP {pertes_hi[-1]:.4f}")
+print(f"Mêmes hyperparamètres -> écart max des moyennes : {np.abs(mu_m - pred_hi.prediction_mean).max():.2e}, "
+      f"des écarts-types : {np.abs(sd_m - pred_hi.prediction_stddev).max():.2e}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+θ bruts (l, f, s) : exact [ 1.907  0.796 -5.018] | HiGP [ 1.967 -0.124 -7.662]
+Perte exacte : à l'optimum exact -0.7535, au point HiGP 3.2710, estimée par HiGP -1.3555
+Mêmes hyperparamètres -> écart max des moyennes : 1.98e+00, des écarts-types : 4.44e-01
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.55\linewidth]{pertes_defaut.png}
+\caption{Perte du GP exact et perte estimée par HiGP (réglages par défaut).}
+\end{figure}
+\textbf{Une convention à connaître.} L'historique renvoyé par \texttt{gpr\_torch\_minimize} vaut $(\text{NLL}-2\pi)/n$ (lu dans \texttt{higp/modules.py}) : c'est une perte \emph{par point}.
+(Dans une première version du notebook, je divisais encore par $n$ et les courbes de HiGP étaient plates à 0 : corrigé.)
+
+\textbf{Lecture, et c'est le cœur du problème.}
+\begin{itemize}[itemsep=1pt]
+\item À son point final, HiGP \emph{croit} la perte à $-1{,}36$ par point, \textbf{mieux que l'optimum exact} ($-0{,}75$). La vraie perte à ce point vaut $+3{,}27$. L'estimation est fausse de 4,6 par point.
+\item À hyperparamètres identiques, les moyennes de HiGP diffèrent de celles du GP exact de \textbf{2,0} : le gradient conjugué n'a pas convergé en 50 itérations (conditionnement énorme avec $s=0{,}0005$).
+\end{itemize}
+
+\subsection{Le diagnostic}
+\begin{codebox}
+\begin{Verbatim}
+with torch.no_grad():
+    perte_vraie = gp_ex.perte().item() * Xw.shape[1]       # NLL totale exacte
+diag = []
+for niter, nvec, rang in [(10, 10, 50), (20, 10, 50), (50, 10, 50), (100, 10, 50), (50, 50, 50), (50, 10, 200)]:
+    vals = []
+    for graine in range(5):
+        pb = higp.gprproblem.setup(data=Xw, label=yw, kernel_type=NOYAUX_HIGP[NOYAU5], seed=graine,
+                                   niter=niter, nvec=nvec, afn_rank=rang)
+        vals.append(pb.grad(theta_ex)[0]); del pb
+    vals = np.array(vals)
+    diag.append(dict(niter=niter, nvec=nvec, afn_rank=rang, erreur_moyenne=(vals.mean() - perte_vraie) / Xw.shape[1],
+                     dispersion=vals.std() / Xw.shape[1]))
+diag = pd.DataFrame(diag)
+print(f"NLL exacte / n = {perte_vraie / Xw.shape[1]:.4f}")
+diag.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+blem done
+NLL exacte / n = -0.7538
+   niter  nvec  afn_rank  erreur_moyenne  dispersion
+0     10    10        50         -0.0674      0.0026
+1     20    10        50         -0.1863      0.0045
+2     50    10        50          0.0078      0.0079
+3    100    10        50          0.0036      0.0057
+4     50    50        50          0.0074      0.0015
+5     50    10       200          0.0113      0.0033
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} On fixe les hyperparamètres à l'optimum exact (là où tout le monde est d'accord sur la vraie perte), et on demande à HiGP d'estimer la perte avec différents réglages,
+5 graines chacun. On mesure le \textbf{biais} (erreur moyenne) et la \textbf{dispersion} (écart-type entre graines).
+
+\textbf{Lecture.}
+\begin{itemize}[itemsep=1pt]
+\item \texttt{niter}=10 : biais $-0{,}067$ par point. \texttt{niter}=20 : $-0{,}186$, \emph{pire} ! Le biais n'est pas monotone en \texttt{niter} : avec trop peu de pas de Lanczos, la quadrature est erratique.
+\item \texttt{niter}=50 ou 100 : biais de 0,004 à 0,008, comparable à la dispersion. L'estimation est correcte.
+\item \texttt{nvec}=50 réduit la dispersion (0,0015 au lieu de 0,008) : plus de vecteurs sondes, moins de hasard. \texttt{afn\_rank}=200 n'aide pas le biais.
+\end{itemize}
+\textbf{Conclusion} : le défaut \texttt{niter}=10 est insuffisant pour ce jeu ; c'est le nombre de pas de Lanczos qui compte (section~\ref{sec:machinerie}).
+
+\subsection{HiGP avec \texttt{niter}=50}
+\begin{codebox}
+\begin{Verbatim}
+REGL = dict(niter=50)          # réglage d'entraînement retenu pour la suite
+REGL_PRED = dict(niter=500, tol=1e-6)
+
+theta_hi50, pertes_hi50, t_hi50 = entrainer_higp(Xw, yw, NOYAU5, THETA0, ITS5, LR, **REGL)
+pred_hi50 = higp.gpr_prediction(data_train=Xw, label_train=yw, data_prediction=Xwt,
+                                kernel_type=NOYAUX_HIGP[NOYAU5], gp_params=theta_hi50, **REGL_PRED)
+gp_meme50 = GPExact(Xw, yw, NOYAU5, theta0=tuple(theta_hi50))
+mu_m50, sd_m50 = gp_meme50.predire(Xwt)
+with torch.no_grad():
+    pe50 = gp_meme50.perte().item()
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+ax.plot(pertes_ex, label="GP exact")
+ax.plot(pertes_hi[1:], "--", label="HiGP niter = 10 (défaut)")
+ax.plot(pertes_hi50[1:], ":", lw=2, label="HiGP niter = 50")
+ax.set_xlabel("itération d'Adam"); ax.set_ylabel("perte = NLL / n"); ax.legend(); plt.show()
+
+comp5 = pd.DataFrame({
+    "GP exact": {**lisible(theta_ex), "temps_s": t_ex, "perte_exacte": pertes_ex[-1], **metriques(mu_ex, sd_ex, ywt)},
+    "HiGP défaut": {**lisible(theta_hi), "temps_s": t_hi, "perte_exacte": perte_exacte_au_point_higp,
+                    **metriques(pred_hi.prediction_mean, pred_hi.prediction_stddev, ywt)},
+    "HiGP niter=50": {**lisible(theta_hi50), "temps_s": t_hi50, "perte_exacte": pe50,
+                      **metriques(pred_hi50.prediction_mean, pred_hi50.prediction_stddev, ywt)},
+}).T
+print(f"niter=50, mêmes hyperparamètres -> écart max des moyennes : {np.abs(mu_m50 - pred_hi50.prediction_mean).max():.2e}, "
+      f"des écarts-types : {np.abs(sd_m50 - pred_hi50.prediction_stddev).max():.2e}")
+comp5.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+niter=50, mêmes hyperparamètres -> écart max des moyennes : 2.77e-02, des écarts-types : 8.46e-04
+                 l_ech      f2  bruit_s   temps_s  perte_exacte    SMAE  \
+GP exact       20.4543  1.3658   0.0066  335.8220       -0.7535  0.1229   
+HiGP défaut    20.9789  0.4010   0.0005   20.0140        3.2710  1.0827   
+HiGP niter=50  28.9465  7.1312   0.0038   54.2196       -0.6840  0.1513   
+
+                 RMSE    NLPD  
+GP exact       0.0032 -0.8726  
+HiGP défaut    0.0302  4.5838  
+HiGP niter=50  0.0039 -0.8807  
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.55\linewidth]{pertes_niter50.png}
+\caption{Perte exacte et estimations de HiGP avec \texttt{niter}=10 et 50.}
+\end{figure}
+\textbf{Ce que ça fait.} Même entraînement avec \texttt{niter}=50, et prédiction avec 500 itérations de gradient conjugué au plus (\texttt{REGL\_PRED}), la valeur par défaut de la fonction
+\texttt{ezgpr\_torch} de HiGP lui-même (alors que \texttt{gpr\_prediction} appelée directement n'en fait que 50).
+
+\textbf{Lecture.} SMAE 0,151 (exact : 0,123), NLPD même légèrement meilleure. L'échec a disparu. Mais : $f^2=7{,}1$ au lieu de 1,4, $s=0{,}0038$ au lieu de 0,0066 ; la perte exacte au point
+trouvé ($-0{,}684$) reste moins bonne que l'optimum ($-0{,}754$) ; et à hyperparamètres identiques, l'écart au GP exact vaut 0,028 malgré 500 itérations. \textbf{Remarque} : dans une première exécution
+(morceau de \num{6000} points), HiGP avait trouvé $s=0{,}0053$ et l'écart était de $1{,}7\times10^{-6}$. La convergence dépend fortement de $s$.
+
+\subsection{Le choix du noyau}\label{sec:choixnoyau}
+\begin{codebox}
+\begin{Verbatim}
+choix = []
+for nom in ["rbf", "matern32", "matern52"]:
+    t0 = time.perf_counter()
+    try:
+        if nom == NOYAU5:      # déjà entraîné en 5.2 : on le réutilise
+            gp, pertes = gp_ex, pertes_ex
+        else:
+            gp, pertes = entrainer_exact(Xw, yw, nom, THETA0, ITS5, LR)
+        mu, sd = gp.predire(Xwt)
+        choix.append(dict(noyau=nom, perte=pertes[-1], **metriques(mu, sd, ywt),
+                          **lisible(gp.theta.detach().numpy()), temps_s=t_ex if nom == NOYAU5 else time.perf_counter() - t0))
+        if nom == "rbf":
+            THETA_RBF_MORCEAU = gp.theta.detach().numpy().copy()
+    except torch.linalg.LinAlgError as e:
+        choix.append(dict(noyau=nom, perte=np.nan, erreur="Cholesky impossible : " + str(e)[:60]))
+choix = pd.DataFrame(choix).set_index("noyau")
+choix.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+           perte    SMAE    RMSE    NLPD    l_ech      f2  bruit_s   temps_s
+noyau                                                                       
+rbf      -0.8334  0.1015  0.0026 -1.1466  13.5674  1.2703   0.0064  283.7414
+matern32 -0.7127  0.1544  0.0040 -0.6645  20.8553  0.7733   0.0061  261.6834
+matern52 -0.7535  0.1229  0.0032 -0.8726  20.4543  1.3658   0.0066  335.8220
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Entraîne le GP exact pour chaque noyau (en réutilisant Matérn 5/2 déjà entraîné), et compare perte, SMAE, NLPD. \textbf{Pourquoi le GP exact et pas HiGP} : pour comparer
+les noyaux sans le bruit d'estimation de HiGP qu'on vient de découvrir. \textbf{Pourquoi la perte est comparable ici} : les entrées sont les mêmes pour les trois noyaux (contrairement au choix de $C$
+dans \emph{Precipitation}), donc les vraisemblances se comparent.
+
+\textbf{Lecture.} RBF gagne nettement : SMAE 0,102, NLPD $-1{,}15$, meilleure vraisemblance. Puis Matérn 5/2 (0,123), puis Matérn 3/2 (0,154). Plus le noyau est lisse, mieux c'est : l'onde est très lisse.
+\textbf{Pourquoi on garde Matérn 5/2 ensuite} : il a un filtre de Kalman exact, RBF non (section~\ref{sec:kalman}). C'est un compromis : on étudie la justesse de HiGP plutôt que le meilleur score.
+Le RBF est testé à part en 6.5.
+
+\subsection{La vérification du filtre de Kalman}\label{sec:verifkalman}
+\begin{codebox}
+\begin{Verbatim}
+l, f, s = np.log1p(np.exp(theta_ex))
+with torch.no_grad():
+    nll_chol = gp_ex.perte().item() * Xw.shape[1]
+t0 = time.perf_counter()
+nll_kal = km.nll_exacte(Xw[0], yw, 2.5, l, f**2, s)
+t_kal = time.perf_counter() - t0
+mu_k, sd_k, _ = km.predire_exact(Xw[0], yw, Xwt[0], 2.5, l, f**2, s)
+print(f"NLL : Cholesky {nll_chol:.6f}, Kalman {nll_kal:.6f} (écart {abs(nll_chol - nll_kal):.1e}), Kalman en {t_kal * 1e3:.1f} ms")
+print(f"Prédictions : écart max des moyennes {np.abs(mu_k - mu_ex).max():.1e}, des écarts-types {np.abs(sd_k - sd_ex).max():.1e}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+NLL : Cholesky -3352.018259, Kalman -3352.018261 (écart 2.9e-06), Kalman en 132.3 ms
+Prédictions : écart max des moyennes 2.8e-08, des écarts-types 4.2e-09
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Calcule la NLL et les prédictions du GP exact Matérn 5/2 sur le morceau par Cholesky (PyTorch) et par Kalman, aux mêmes hyperparamètres. \textbf{Lecture} : écart de
+$3\times10^{-6}$ sur une NLL de $-3352$ (l'arrondi flottant) et de $3\times10^{-8}$ sur les prédictions, en \SI{0,13}{s}. Le filtre de Kalman est validé comme référence exacte.
+
+\begin{resultat}[Bilan de la section 5]
+HiGP avec ses réglages par défaut ne reproduit pas le GP exact sur ce signal : bruit 13 fois trop petit, perte vraie $+3{,}27$ au lieu de $-0{,}75$, prédiction non convergée.
+La cause est le conditionnement, qui rend 10 pas de Lanczos et 50 itérations de gradient conjugué insuffisants. Avec 50 pas et 500 itérations, on approche l'exact. RBF est le meilleur noyau.
+Le filtre de Kalman est une référence exacte vérifiée.
+\end{resultat}
+
+\section{Section 6 : la pleine taille}
+
+\subsection{L'optimum exact}
+\begin{codebox}
+\begin{Verbatim}
+NOYAU = "matern52"
+def nll_tot(theta, X=X_tr[0], y=yz_tr, nu=NU[NOYAU]):
+    l, f, s = np.log1p(np.exp(theta))
+    return km.nll_exacte(X, y, nu, l, f**2, s)
+
+t0 = time.perf_counter()
+res = minimize(nll_tot, theta_ex, method="L-BFGS-B")
+t_kal_fit = time.perf_counter() - t0
+THETA_EXACT = res.x
+print(f"Optimum exact (Kalman, L-BFGS) : {t_kal_fit:.1f} s, {res.nfev} évaluations")
+print(f"  {lisible(THETA_EXACT)} ; NLL / n = {res.fun / X_tr.shape[1]:.5f}")
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+Optimum exact (Kalman, L-BFGS) : 4.5 s, 60 évaluations
+  {'l_ech': np.float64(16.45643264383607), 'f2': np.float64(1.8432875414466905), 'bruit_s': np.float64(0.03474
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} \texttt{nll\_tot} calcule la NLL exacte sur les \num{59309} points par Kalman. \texttt{scipy.optimize.minimize} avec L-BFGS-B la minimise ; sans gradient fourni,
+SciPy l'estime par différences finies (4 évaluations par gradient, puisque 3 paramètres). \textbf{Lecture} : 60 évaluations, \SI{4,5}{s}. $\ell=16{,}5$ échantillons, $f^2=1{,}84$, $s=0{,}035$.
+Le bruit est 5 fois plus grand que sur le morceau : le signal entier contient des silences, où presque tout est \og bruit \fg{} relatif.
+
+\subsection{HiGP en $\Hd$}
+\begin{codebox}
+\begin{Verbatim}
+ITS6, LR6 = 25, 0.05
+fits6 = {}
+for nom_regl, regl in [("H2, niter=10 (défaut)", {}), ("H2, niter=50", REGL)]:
+    th, pertes, tt = entrainer_higp(X_tr, yz_tr, NOYAU, theta_hi50, ITS6, LR6, **regl)
+    assert np.isfinite(th).all(), "HiGP a échoué (valeurs non finies)"
+    fits6[nom_regl] = dict(theta=th, pertes=pertes, temps=tt)
+    print(f"{nom_regl} : {tt:.0f} s ({tt / ITS6:.1f} s/itération) | {lisible(th)}", flush=True)
+json.dump({k: v["theta"].tolist() for k, v in fits6.items()} | {"exact": THETA_EXACT.tolist()},
+          open(DATA_DIR / "son_params_section6.json", "w"))
+\end{Verbatim}
+\end{codebox}
+
+\begin{codebox}
+\begin{Verbatim}
+lignes = {"exact (Kalman)": dict(**lisible(THETA_EXACT), NLL_exacte_par_n=res.fun / X_tr.shape[1],
+                                   estimation_HiGP_par_n=np.nan, temps_s=t_kal_fit)}
+for k, v in fits6.items():
+    lignes[k] = dict(**lisible(v["theta"]), NLL_exacte_par_n=nll_tot(v["theta"]) / X_tr.shape[1],
+                     estimation_HiGP_par_n=v["pertes"][-1], temps_s=v["temps"])
+tab61 = pd.DataFrame(lignes).T
+
+fig, ax = plt.subplots(figsize=(7, 3.8))
+for k, v in fits6.items():
+    ax.plot(v["pertes"][1:], label=f"{k} (estimation)")
+ax.axhline(res.fun / X_tr.shape[1], c="k", ls="--", label="optimum exact")
+ax.set_xlabel("itération d'Adam"); ax.set_ylabel("perte / n"); ax.legend(); ax.set_title("Entraînement sur 59 309 points")
+plt.show()
+tab61.round(5)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+                          l_ech       f2  bruit_s  NLL_exacte_par_n  \
+exact (Kalman)         16.45643  1.84329  0.03475           0.04164   
+H2, niter=10 (défaut)  37.09391  2.82446  0.00112          12.26486   
+H2, niter=50           35.19983  9.16753  0.00120          10.19603   
+
+                       estimation_HiGP_par_n    temps_s  
+exact (Kalman)                           NaN    4.46141  
+H2, niter=10 (défaut)               -0.30495  302.17887  
+H2, niter=50                        -0.98113  494.61603  
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.55\linewidth]{pertes_pleine_taille.png}
+\caption{Pertes estimées par HiGP pendant l'entraînement $\Hd$, et optimum exact (pointillés).}
+\end{figure}
+\textbf{Ce que ça fait.} Entraîne HiGP sur les \num{59309} points (mode $\Hd$), en partant des hyperparamètres du morceau (\emph{démarrage à chaud}), 25 itérations d'Adam, pas 0,05,
+avec \texttt{niter}=10 puis 50. Sauvegarde les résultats en JSON (si HiGP plante, on peut reprendre). Puis compare la NLL \emph{exacte} (Kalman) aux points trouvés.
+
+\textbf{Lecture.} Les deux entraînements partent vers $s\approx0{,}0012$ (30 fois trop petit) et $\ell\approx35$ échantillons. NLL exacte : 10 à 12 par point, contre 0,04 à l'optimum.
+Les courbes estimées \emph{descendent} pendant ce temps : HiGP croit s'améliorer. \textbf{Critique de mon protocole} : le démarrage à chaud depuis le morceau ($s=0{,}0038$) place HiGP
+d'emblée dans la zone mal conditionnée. Partir de l'optimum exact ou d'un $s$ plus grand aurait peut-être évité la dérive ; mais en pratique, sans Kalman, on ne connaîtrait pas l'optimum exact.
+
+\subsection{Le diagnostic à pleine taille}\label{sec:diag61}
+\begin{codebox}
+\begin{Verbatim}
+diag61 = []
+for nom_pt, th in [("optimum exact", THETA_EXACT), ("point HiGP niter=50", fits6["H2, niter=50"]["theta"])]:
+    ligne = dict(point=nom_pt, **lisible(th), NLL_exacte_par_n=nll_tot(th) / X_tr.shape[1])
+    for niter in [10, 50, 100]:
+        pb = higp.gprproblem.setup(data=X_tr, label=yz_tr, kernel_type=NOYAUX_HIGP[NOYAU], seed=SEED, niter=niter)
+        ligne[f"HiGP_niter{niter}_par_n"] = pb.grad(th)[0] / X_tr.shape[1]; del pb
+    diag61.append(ligne); print(ligne, flush=True)
+diag61 = pd.DataFrame(diag61).set_index("point")
+diag61.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+{'point': 'optimum exact', 'l_ech': np.float64(16.45643264383607), 'f2': np.float64(1.8432875414466905), 'brui
+                       l_ech      f2  bruit_s  NLL_exacte_par_n  \
+point                                                             
+optimum exact        16.4564  1.8433   0.0347            0.0416   
+point HiGP niter=50  35.1998  9.1675   0.0012           10.1960   
+
+                     HiGP_niter10_par_n  HiGP_niter50_par_n  \
+point                                                         
+optimum exact                   -0.2286              0.0397   
+point HiGP niter=50             -0.0957             -0.9832   
+
+                     HiGP_niter100_par_n  
+point                                     
+optimum exact                     0.0406  
+point HiGP niter=50              -0.4595  
+\end{Verbatim}
+\end{sortie}
+\textbf{Ce que ça fait.} Évalue la perte estimée par HiGP en deux points (l'optimum exact et le point HiGP), pour 10, 50 et 100 pas de Lanczos, et la compare à la vraie.
+\textbf{Lecture, le résultat clé} : à l'optimum, HiGP estime 0,040--0,041 (vrai 0,042) dès 50 pas. Au point HiGP, il estime $-0{,}46$ à $-0{,}98$ (vrai 10,20), même avec 100 pas.
+\textbf{L'estimateur classe les deux points à l'envers.} Aucun réglage d'optimiseur ne peut corriger un estimateur qui ment là où il emmène l'optimiseur.
+
+\subsection{Le coût}
+\begin{codebox}
+\begin{Verbatim}
+N_H2 = [10_000, 20_000, 40_000, len(yz_tr)]
+N_DENSE = [10_000, 20_000, 30_000]
+
+def temps_grad(n, mvtype):
+    X, y = np.ascontiguousarray(X_tr[:, :n]), np.ascontiguousarray(yz_tr[:n])
+    t0 = time.perf_counter()
+    pb = higp.gprproblem.setup(data=X, label=y, kernel_type=NOYAUX_HIGP[NOYAU], mvtype=mvtype, seed=SEED, **REGL)
+    pb.grad(THETA_EXACT); del pb
+    return time.perf_counter() - t0
+
+couts = []
+for n in N_H2:
+    couts.append(dict(n=n, mode="H2 (Auto)", secondes=temps_grad(n, higp.MatvecAuto))); print(couts[-1], flush=True)
+for n in N_DENSE:
+    couts.append(dict(n=n, mode="dense (OTF)", secondes=temps_grad(n, higp.MatvecOTF))); print(couts[-1], flush=True)
+for n in N_H2:
+    t0 = time.perf_counter(); nll_tot(THETA_EXACT, X_tr[0, :n], yz_tr[:n]); dt = time.perf_counter() - t0
+    couts.append(dict(n=n, mode="Kalman exact (×4)", secondes=4 * dt))
+couts = pd.DataFrame(couts)
+
+fig, ax = plt.subplots(figsize=(6.5, 4))
+for mode, g in couts.groupby("mode"):
+    ax.loglog(g["n"], g["secondes"], "o-", label=mode)
+n_ref = np.array([N_H2[0], N_H2[-1]]); t_ref = couts.query("mode == 'H2 (Auto)'")["secondes"].iloc[0]
+ax.loglog(n_ref, t_ref * n_ref / n_ref[0], "k:", lw=1, label="pente 1")
+ax.loglog(n_ref, t_ref * (n_ref / n_ref[0])**2, "k--", lw=1, label="pente 2")
+ax.set_xlabel("n"); ax.set_ylabel("secondes par évaluation"); ax.legend(); ax.set_title("Coût d'une évaluation")
+plt.show()
+couts.pivot(index="n", columns="mode", values="secondes").round(3)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+{'n': 10000, 'mode': 'H2 (Auto)', 'secondes': 9.909542243000033}
+{'n': 20000, 'mode': 'H2 (Auto)', 'secondes': 11.504861628000072}
+{'n': 40000, 'mode': 'H2 (Auto)', 'secondes': 16.87686963699889}
+{'n': 59309, 'mode': 'H2 (Auto)', 'secondes': 20.746950197000842}Set random seed to 23
+{'n': 10000, 'mode': 'dense (OTF)', 'secondes': 33.40023467699939}
+{'n': 20000, 'mode': 'dense (OTF)', 'secondes': 121.7161724280013}Set random seed to 23
+{'n': 30000, 'mode': 'dense (OTF)', 'secondes': 257.04336918400077}
+mode   H2 (Auto)  Kalman exact (×4)  dense (OTF)
+n                                               
+10000      9.910              0.049       33.400
+20000     11.505              0.094      121.716
+30000        NaN                NaN      257.043
+40000     16.877              0.191          NaN
+59309     20.747              0.280          NaN
+\end{Verbatim}
+\end{sortie}
+\begin{figure}[H]
+\centering\includegraphics[width=0.55\linewidth]{cout_evaluation.png}
+\caption{Temps d'une évaluation perte + gradient selon $n$.}
+\end{figure}
+\textbf{Ce que ça fait.} Mesure le temps d'un \texttt{pb.grad} (construction du problème comprise) sur les $n$ premiers échantillons, en $\Hd$ (\texttt{MatvecAuto}) et en dense à la volée
+(\texttt{MatvecOTF} : chaque coefficient du noyau est recalculé à chaque produit, pour ne pas stocker $n^2$ nombres). Kalman : 4 évaluations de la NLL, l'équivalent d'une perte + gradient par différences finies.
+
+\textbf{Lecture.} $\Hd$ : 9,9 s à \num{10000} points, 20,7 s à \num{59309} (pente $\approx0{,}4$). Dense : pente $\approx1{,}9$, $\approx\SI{1000}{s}$ extrapolé à pleine taille. Kalman : 0,28 s.
+\textbf{Critique} : le dense n'est mesuré que jusqu'à \num{30000} points (temps de calcul) ; la valeur à pleine taille est une extrapolation. Une seule mesure par point (pas de répétition).
+
+\subsection{La prédiction}
+\begin{codebox}
+\begin{Verbatim}
+THETA_H2 = fits6["H2, niter=50"]["theta"]
+l, f, s = np.log1p(np.exp(THETA_H2))
+mu_exact, sd_exact, _ = km.predire_exact(X_tr[0], yz_tr, X_te[0], NU[NOYAU], l, f**2, s)
+
+pred63 = {}
+for it in [50, 500]:
+    t0 = time.perf_counter()
+    p = higp.gpr_prediction(data_train=X_tr, label_train=yz_tr, data_prediction=X_te,
+                            kernel_type=NOYAUX_HIGP[NOYAU], gp_params=THETA_H2, niter=it, tol=1e-6)
+    pred63[it] = dict(mu=p.prediction_mean, sd=p.prediction_stddev, temps=time.perf_counter() - t0,
+                      memoire_go=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6)
+    print(f"niter = {it} : {pred63[it]['temps']:.0f} s, écart max à l'exact : moyenne "
+          f"{np.abs(pred63[it]['mu'] - mu_exact).max():.2e}, écart-type {np.abs(pred63[it]['sd'] - sd_exact).max():.2e}", flush=True)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+niter = 50 : 73 s, écart max à l'exact : moyenne 5.29e+00, écart-type 2.67e+00
+niter = 500 : 624 s, écart max à l'exact : moyenne 1.75e+00, écart-type 1.66e-01
+\end{Verbatim}
+\end{sortie}
+\begin{codebox}
+\begin{Verbatim}
+lE, fE, sE = np.log1p(np.exp(THETA_EXACT))
+t0 = time.perf_counter()
+mu_opt, sd_opt, _ = km.predire_exact(X_tr[0], yz_tr, X_te[0], NU[NOYAU], lE, fE**2, sE)
+t_kal_pred = time.perf_counter() - t0
+
+lignes = dict(refs)
+lignes["GP exact (Kalman), θ exact"] = dict(**metriques(mu_opt, sd_opt), temps_s=t_kal_pred)
+lignes["GP exact (Kalman), θ HiGP"] = metriques(mu_exact, sd_exact)
+for it, p in pred63.items():
+    lignes[f"HiGP H2, θ HiGP, CG niter={it}"] = dict(**metriques(p["mu"], p["sd"]), temps_s=p["temps"])
+tab63 = pd.DataFrame(lignes).T
+tab63.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+                                                  SMAE    RMSE     NLPD  \
+zéro                                            1.0000  0.0429      NaN   
+interpolation linéaire                          0.3725  0.0154      NaN   
+spline cubique                                  0.4575  0.0221      NaN   
+Dong et al. : SKI (meilleure SMAE du fichier)   0.2014     NaN      NaN   
+Dong et al. : FITC (meilleure SMAE du fichier)  0.2290     NaN      NaN   
+GP exact (Kalman), θ exact                      0.2340  0.0104   0.0660   
+GP exact (Kalman), θ HiGP                       0.2535  0.0110   6.2254   
+HiGP H2, θ HiGP, CG niter=50                    3.1388  0.0967  98.5248   
+HiGP H2, θ HiGP, CG niter=500                   0.8565  0.0285  41.2660   
+
+                                                 temps_s  
+zéro                                                 NaN  
+interpolation linéaire                               NaN  
+spline cubique                                       NaN  
+Dong et al. : SKI (meilleure SMAE du fichier)        NaN  
+Dong et al. : FITC (meilleure SMAE du fichier)       NaN  
+GP exact (Kalman), θ exact                        0.2069  
+GP exact (Kalman), θ HiGP                            NaN  
+HiGP H2, θ HiGP, CG niter=50                     72.7875  
+HiGP H2, θ HiGP, CG niter=500                   623.5647  
+\end{Verbatim}
+\end{sortie}
+\textbf{Lecture.}
+\begin{itemize}[itemsep=1pt]
+\item Avec ses hyperparamètres, HiGP ne converge pas en prédiction : écart à l'exact de 5,3 (CG 50) et 1,75 (CG 500). SMAE 3,14 et 0,86.
+\item Le GP \emph{exact} avec ces mêmes hyperparamètres ferait SMAE 0,254 mais NLPD 6,2 : la moyenne est acceptable, l'incertitude est absurde (bruit 30 fois trop petit : le GP est sûr de lui et se trompe).
+\item Le GP exact à son optimum : SMAE \textbf{0,234}, NLPD 0,066, en \SI{0,2}{s}.
+\end{itemize}
+
+\subsection{Voir les trous}
+\begin{codebox}
+\begin{Verbatim}
+rng_fig = np.random.default_rng(SEED)
+choisis = rng_fig.choice(len(trous), 4, replace=False)
+fig, axes = plt.subplots(1, 4, figsize=(15, 3.4))
+for ax, i in zip(axes, choisis):
+    t = trous[i]; a, b_ = t.min() - 25, t.max() + 25
+    s = (x_tr >= a) & (x_tr <= b_); st = np.isin(x_te, t)
+    ax.plot(x_tr[s], y_tr[s], "k.", ms=3, label="connu")
+    ax.plot(x_te[st], y_te[st], "o", mfc="none", c="tab:red", label="vrai (caché)")
+    ax.plot(x_te[st], mu_opt[st] * Y_ECT, "-", c="tab:blue", label="GP exact")
+    ax.fill_between(x_te[st], (mu_opt[st] - 2 * sd_opt[st]) * Y_ECT, (mu_opt[st] + 2 * sd_opt[st]) * Y_ECT, alpha=0.2)
+    ax.plot(x_te[st], pred63[500]["mu"][st] * Y_ECT, "--", c="tab:green", label="HiGP CG 500")
+    ax.plot(x_te[st], pred63[50]["mu"][st] * Y_ECT, ":", c="tab:orange", lw=2, label="HiGP CG 50")
+    ax.set_title(f"trou de {len(t)} échantillons")
+axes[0].legend(fontsize=7); plt.tight_layout(); plt.show()
+\end{Verbatim}
+\end{codebox}
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{trous.png}
+\caption{Quatre trous : vérité, GP exact $\pm2\sigma$, HiGP (CG 500 et 50).}\label{fig:trous}
+\end{figure}
+\textbf{Lecture.} La courbe bleue (exact) suit les vrais échantillons, et la bande d'incertitude s'élargit au milieu du trou. Les courbes de HiGP partent en ligne droite hors du signal :
+c'est la signature d'un gradient conjugué arrêté avant la convergence, pas d'une interpolation.
+
+\subsection{Le noyau RBF à pleine taille}
+\begin{codebox}
+\begin{Verbatim}
+th_rbf, pertes_rbf, t_rbf = entrainer_higp(X_tr, yz_tr, "rbf", THETA_RBF_MORCEAU, ITS6, LR6, **REGL)
+print(f"RBF, H2, niter=50 : {t_rbf:.0f} s | {lisible(th_rbf)}", flush=True)
+t0 = time.perf_counter()
+p_rbf = higp.gpr_prediction(data_train=X_tr, label_train=yz_tr, data_prediction=X_te, kernel_type=higp.GaussianKernel,
+                            gp_params=th_rbf, niter=500, tol=1e-6)
+t_rbf_pred = time.perf_counter() - t0
+p_rbf0 = higp.gpr_prediction(data_train=X_tr, label_train=yz_tr, data_prediction=X_te, kernel_type=higp.GaussianKernel,
+                             gp_params=THETA_RBF_MORCEAU, niter=500, tol=1e-6)
+tab63.loc["HiGP H2 RBF, θ HiGP pleine taille, CG 500"] = dict(**metriques(p_rbf.prediction_mean, p_rbf.prediction_stddev), temps_s=t_rbf_pred)
+tab63.loc["HiGP H2 RBF, θ du morceau (exact), CG 500"] = dict(**metriques(p_rbf0.prediction_mean, p_rbf0.prediction_stddev), temps_s=np.nan)
+print(f"Prédiction : {t_rbf_pred:.0f} s")
+tab63.round(4)
+\end{Verbatim}
+\end{codebox}
+\begin{sortie}
+\begin{Verbatim}
+RBF, H2, niter=50 : 653 s | {'l_ech': np.float64(10.174135285343976), 'f2': np.float64(1.9960625386650315), 'b
+Prédiction : 476 s
+                                                  SMAE    RMSE     NLPD  \
+zéro                                            1.0000  0.0429      NaN   
+interpolation linéaire                          0.3725  0.0154      NaN   
+spline cubique                                  0.4575  0.0221      NaN   
+Dong et al. : SKI (meilleure SMAE du fichier)   0.2014     NaN      NaN   
+Dong et al. : FITC (meilleure SMAE du fichier)  0.2290     NaN      NaN   
+GP exact (Kalman), θ exact                      0.2340  0.0104   0.0660   
+GP exact (Kalman), θ HiGP                       0.2535  0.0110   6.2254   
+HiGP H2, θ HiGP, CG niter=50                    3.1388  0.0967  98.5248   
+HiGP H2, θ HiGP, CG niter=500                   0.8565  0.0285  41.2660   
+HiGP H2 RBF, θ HiGP pleine taille, CG 500       0.2159  0.0097   0.0594   
+HiGP H2 RBF, θ du morceau (exact), CG 500       0.1841  0.0084   0.8104   
+
+                                                 temps_s  
+zéro                                                 NaN  
+interpolation linéaire                               NaN  
+spline cubique                                       NaN  
+Dong et al. : SKI (meilleure SMAE du fichier)        NaN  
+Dong et al. : FITC (meilleure SMAE du fichier)       NaN  
+GP exact (Kalman), θ exact                        0.2069  
+GP exact (Kalman), θ HiGP                            NaN  
+HiGP H2, θ HiGP, CG niter=50                     72.7875  
+HiGP H2, θ HiGP, CG niter=500                   623.5647  
+HiGP H2 RBF, θ HiGP pleine taille, CG 500       476.2728  
+HiGP H2 RBF, θ du morceau (exact), CG 500            NaN  
+\end{Verbatim}
+\end{sortie}
+\textbf{Lecture.} Avec RBF, HiGP trouve $\ell=10{,}2$ échantillons (les auteurs : 10), $s=0{,}019$ : le bruit n'est pas descendu vers 0. SMAE \textbf{0,216}, NLPD 0,059 : meilleur que le Matérn 5/2 exact,
+entre FITC (0,229) et SKI (0,201). Avec les hyperparamètres RBF exacts du morceau : SMAE 0,184 mais NLPD 0,81 (trop confiant hors de ce passage).
+\textbf{Critique} : aucune référence exacte pour RBF à cette taille ; on ne peut pas prouver que le gradient conjugué a convergé. Pourquoi RBF s'en sort-il mieux ? Hypothèse non vérifiée :
+partant d'un $\ell$ plus court (13,6 contre 28,9 échantillons), le système est mieux conditionné au départ, et l'optimiseur n'entre pas dans la zone où l'estimateur se trompe.
+
+\section{Section 7 : le bilan}
+\begin{codebox}
+\begin{Verbatim}
+bilan = {
+    "machine": dict(coeurs=n_cores, systeme=platform.platform()),
+    "section5": comp5.reset_index().to_dict(orient="records"),
+    "diag_logdet": diag.to_dict(orient="records"),
+    "choix_noyau": choix.reset_index().to_dict(orient="records"),
+    "section61": tab61.reset_index().to_dict(orient="records"),
+    "diag61": diag61.reset_index().to_dict(orient="records"),
+    "rbf_pleine_taille": dict(theta=th_rbf.tolist(), **lisible(th_rbf), temps_s=t_rbf),
+    "section62": couts.to_dict(orient="records"),
+    "section63": tab63.reset_index().to_dict(orient="records"),
+}
+(DATA_DIR / "son_bilan.json").write_text(json.dumps(bilan, indent=1, default=float))
+print(json.dumps({k: bilan[k] for k in ["machine"]}, indent=1))
+tab63[["SMAE", "RMSE", "NLPD"]].round(4)
+\end{Verbatim}
+\end{codebox}
+La dernière cellule rassemble les nombres clés dans \texttt{data/son\_bilan.json} (les rapports en sont tirés) et réaffiche le tableau final.
+
+%=====================================================================
+\part{Critiques et remarques}
+
+\section{Critiques des données}
+\begin{critique}[Ce qu'on ne sait pas]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Fréquence d'échantillonnage inconnue} : impossible d'exprimer $\ell$ en millisecondes ou le pic spectral en hertz. On raisonne en échantillons.
+\item \textbf{Contenu inconnu} (parole, musique ?) et \textbf{traitement inconnu} : le signal a-t-il été normalisé, filtré, rééchantillonné ? Le \og bruit \fg{} appris mélange souffle, quantification et tout ce que le noyau n'explique pas.
+\item \textbf{Trous artificiels et réguliers} (12 échantillons) : dans un vrai problème de restauration, les trous sont de longueurs variées, et les trous longs mettraient en échec les noyaux de HiGP.
+\item \textbf{56 trous seulement} : la SMAE finale repose sur 691 échantillons très corrélés (12 par trou) ; l'incertitude réelle de la métrique correspond plutôt à 56 observations indépendantes. Une différence de 0,02 en SMAE n'est probablement pas significative.
+\item \textbf{Une coquille dans l'article} : \num{59306} annoncés, \num{59309} dans le fichier.
+\end{itemize}
+\end{critique}
+
+\section{Critiques du modèle}
+\begin{critique}[Ce que le GP de HiGP ne peut pas représenter]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{L'oscillation} : covariance toujours positive. Sans conséquence pour des trous de 12, rédhibitoire pour des trous plus longs. Remède : noyau périodique, quasi périodique ou \emph{spectral mixture} (absents de HiGP).
+\item \textbf{La non-stationnarité} : variance $\times170$, hauteur qui change. Un seul $(\ell,f^2,s)$ pour tout le signal. Remèdes : apprendre des hyperparamètres par segment ; un GP à variance modulée ; ou travailler par fenêtres.
+\item \textbf{L'incertitude} est donc mal calibrée par construction : trop large dans les silences, trop étroite dans les bouffées. La NLPD globale moyenne ces deux défauts.
+\item \textbf{Moyenne nulle} : correcte pour un son.
+\end{itemize}
+\end{critique}
+
+\section{Critiques du protocole (mes choix)}
+\begin{critique}[Ce que je referais autrement]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Une seule graine et un seul morceau} : les résultats de HiGP en dépendent beaucoup (deux exécutions ont donné $s=0{,}014$ puis $s=0{,}0012$ à pleine taille). Il faudrait 5 à 10 graines et rapporter la dispersion.
+\item \textbf{53 points de test sur le morceau} : le choix du noyau en section 5 repose sur 4 trous. Le classement RBF $>$ Matérn 5/2 $>$ Matérn 3/2 est cohérent avec la vraisemblance d'entraînement, ce qui le rend crédible, mais les SMAE du morceau sont très bruitées.
+\item \textbf{Le démarrage à chaud} depuis le morceau place HiGP dans une zone mal conditionnée. Un départ à $s$ plus grand serait plus prudent.
+\item \textbf{Matérn 5/2 plutôt que RBF} en section 6 : justifié par la référence exacte, mais ça signifie que la comparaison principale n'est pas faite avec le meilleur noyau.
+\item \textbf{Pas de borne inférieure sur le bruit} : HiGP ne le permet pas directement, mais on aurait pu reparamétrer ($s=s_{\min}+\mathrm{softplus}(\theta_s)$) dans le GP exact pour montrer l'effet.
+\item \textbf{Pas de méthode concurrente moderne} (SKI ou un GP état-espace avec noyau quasi périodique) : la comparaison aux auteurs repose sur leurs nombres stockés, pas sur une ré-exécution.
+\end{itemize}
+\end{critique}
+
+\section{Critiques de HiGP}
+\begin{critique}[Ce que ce jeu révèle sur la bibliothèque]
+\begin{itemize}[itemsep=1pt]
+\item \textbf{Réglages par défaut dangereux pour les données peu bruitées} : 10 pas de Lanczos à l'entraînement, 50 itérations de gradient conjugué en prédiction. Ils sont adaptés aux données bruitées des benchmarks habituels, pas à un son propre.
+\item \textbf{Aucune alerte} : HiGP ne signale ni la non-convergence du gradient conjugué en prédiction, ni le fait que l'estimation de $\log|\Kh|$ est peu fiable. L'utilisateur voit une perte qui descend et des prédictions qui ont l'air normales (sauf sur une figure).
+\item \textbf{Incohérence interne} : \texttt{ezgpr\_torch} (la fonction \og tout-en-un \fg{} de HiGP) utilise 500 itérations en prédiction, \texttt{gpr\_prediction} seulement 50 par défaut.
+\item \textbf{Pas de borne sur le bruit}, pas de noyau oscillant, pas de noyaux non stationnaires.
+\item \textbf{Ce qui marche} : le produit $\Hd$ lui-même. Quand le système est bien conditionné, la prédiction $\Hd$ est exacte à $4\times10^{-6}$, et le coût passe à l'échelle (pente $\approx0{,}4$).
+\end{itemize}
+\end{critique}
+
+\section{Remarques générales}
+\begin{itemize}[itemsep=2pt]
+\item \textbf{La justesse d'une méthode approchée se vérifie là où on l'utilise.} Sur 3 000 points de \emph{Precipitation}, HiGP était exact ; sur ce son, il ne l'est pas, pour une raison (le conditionnement) qui ne dépend pas de $n$. Valider une fois sur un jeu ne suffit pas.
+\item \textbf{Une perte qui descend ne prouve rien} quand elle est estimée : il faut la recalculer exactement au point trouvé, ou au moins avec plus de pas de Lanczos.
+\item \textbf{Le bon outil dépend de la structure} : en 1D, Kalman (ou Toeplitz sur grille) bat les $\Hd$. Les $\Hd$ sont utiles quand $d=2$ ou 3 et que les points sont irréguliers (\emph{Precipitation}, \emph{Chicago}).
+\item \textbf{Le GP reste un bon modèle} pour ce problème : 0,22--0,23 de SMAE contre 0,37 pour l'interpolation linéaire.
+\end{itemize}
+
+%=====================================================================
+\part{Pour vérifier qu'on a compris}
+
+\section{Questions et réponses}
+\begin{enumerate}[itemsep=4pt]
+\item \textbf{Pourquoi un bruit faible rend-il le calcul difficile ?}\\
+  Parce que la plus petite valeur propre de $\Kh$ est $\approx s$ : un petit $s$ donne un grand conditionnement $\kappa$, et le gradient conjugué demande $\approx\sqrt\kappa$ itérations.
+\item \textbf{Pourquoi l'erreur de HiGP pousse-t-elle vers un bruit encore plus faible ?}\\
+  Avec trop peu de pas de Lanczos, $\log|\Kh|$ est sous-estimé, d'autant plus que $s$ est petit ; la perte estimée paraît meilleure pour les petits $s$ ; l'optimiseur y va ; le conditionnement empire.
+\item \textbf{Les $\Hd$ sont-elles responsables de l'échec ?}\\
+  Non. Le même échec se produit en dense sur le morceau (section 5). Les $\Hd$ ne changent que le coût du produit $\Kh\bm v$, pas le conditionnement.
+\item \textbf{À quoi sert le filtre de Kalman ? Fait-il partie de HiGP ?}\\
+  Non. Il calcule le GP exact Matérn en 1D en $\Oc(n)$, et sert de référence pour juger HiGP à pleine taille.
+\item \textbf{Pourquoi ne pas utiliser le RBF en section 6, puisqu'il est meilleur ?}\\
+  Parce qu'il n'a pas de représentation de Kalman : on n'aurait pas de référence exacte. Il est testé à part (6.5).
+\item \textbf{Pourquoi la spline cubique est-elle moins bonne que l'interpolation linéaire ?}\\
+  Elle prolonge les courbures des bords dans le trou et dépasse ; sur 12 échantillons, ce dépassement coûte plus que la rigidité du segment.
+\item \textbf{Pourquoi les noyaux positifs suffisent-ils pour ces trous ?}\\
+  La corrélation reste positive jusqu'à 14 échantillons, et les trous en font 12 : on n'a jamais besoin de la partie négative.
+\item \textbf{Que changerais-tu dans HiGP pour ce jeu ?}\\
+  \texttt{niter} $\ge50$ à l'entraînement, \texttt{niter}=500 en prédiction, et surveiller $s$ : s'il tombe vers 0, vérifier la perte autrement.
+\item \textbf{Pourquoi les hyperparamètres du morceau diffèrent-ils de ceux du signal entier ?}\\
+  Non-stationnarité : le morceau est une bouffée ; le signal entier mêle bouffées et silences.
+\end{enumerate}
+
+\section{Glossaire}
+\begin{description}[itemsep=1pt,font=\normalfont\bfseries]
+\item[Conditionnement] $\kappa=\lambda_{\max}/\lambda_{\min}$ ; grand $\Rightarrow$ systèmes difficiles à résoudre itérativement.
+\item[PCG] gradient conjugué préconditionné : résout $\Kh\bm\alpha=\y$ par produits matrice-vecteur.
+\item[AFN] préconditionneur de HiGP (Nyström adaptatif factorisé), rang \texttt{afn\_rank}.
+\item[SLQ] quadrature de Lanczos stochastique : estime $\log|\Kh|$ avec \texttt{nvec} vecteurs et \texttt{niter} pas.
+\item[$\Hd$] matrice hiérarchique : blocs voisins pleins, blocs lointains compressés ; produit en $\Oc(n)$.
+\item[Filtre de Kalman / lissage RTS] calcul exact et séquentiel d'un GP Matérn en 1D.
+\item[SMAE] erreur absolue moyenne divisée par celle du prédicteur nul.
+\item[NLPD] $-\log$ densité prédictive moyenne : juge moyenne et incertitude.
+\item[Stationnaire] dont la loi ne dépend pas de la position dans le temps.
+\end{description}
+
+\appendix
+\section{Le module \texttt{kalman\_matern.py}}\label{app:kalman}
+\begin{codebox}
+\VerbatimInput{../../kalman_matern.py}
+\end{codebox}
+\textbf{Lecture rapide.} \texttt{matrices\_etat} construit $\mathbf F$ et $\mathbf P_\infty$ pour $\nu=1/2,3/2,5/2$. \texttt{discretiser} calcule $\mathbf A=e^{\mathbf F\Delta t}$ et $\mathbf Q$ pour chaque écart
+$\Delta t$ distinct (ici presque toujours 1 ou 1,3 unité autour des trous : très peu de valeurs distinctes, donc très peu d'exponentielles de matrice). \texttt{\_kalman\_rts} : le filtre (prédiction,
+puis mise à jour si l'instant est observé, et accumulation de la NLL), puis le lissage en remontant. \texttt{predire\_exact} insère les points de test comme instants non observés, trie, lance le lissage,
+et remet les résultats dans l'ordre. Le décorateur \texttt{@njit} de numba compile ces boucles.
+
+\section*{Références}
+\begin{itemize}[itemsep=1pt]
+\item K.~Dong, D.~Eriksson, H.~Nickisch, D.~Bindel, A.~G.~Wilson, \og Scalable log determinants for Gaussian process kernel learning \fg, NeurIPS 2017.
+\item H.~Huang, T.~Xu, Y.~Xi, E.~Chow, \og HiGP: A high-performance Python package for Gaussian Process \fg, arXiv:2503.02259, 2025.
+\item J.~Hartikainen, S.~Särkkä, \og Kalman filtering and smoothing solutions to temporal Gaussian process regression models \fg, IEEE MLSP 2010.
+\item A.~G.~Wilson, R.~P.~Adams, \og Gaussian process kernels for pattern discovery and extrapolation \fg, ICML 2013.
+\item C.~E.~Rasmussen, C.~K.~I.~Williams, \emph{Gaussian Processes for Machine Learning}, MIT Press, 2006.
+\end{itemize}
+\end{document}
